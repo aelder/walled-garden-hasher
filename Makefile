@@ -1,4 +1,4 @@
-# vh22 — native AArch64 VerusHash 2.2
+# vh22 — native AArch64 VerusHash 2.2 and 2.3
 #
 # -mcpu (not -march): it selects the scheduling model as well as the feature
 # set. clang 21 has no apple-m5 model yet, so `native` uses the detected CPU's
@@ -46,10 +46,14 @@ $(BUILD)/vh22-stratum-test: $(BUILD)/tools/stratum_test.o $(NET_OBJ) $(ENGINE_OB
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS) $(LDLIBS)
 
 # Exercises the client against tools/mock_pool.py, which validates the submit
-# framing from the pool side.
+# framing from the pool side. Once with a VerusHash 2.2 job (solution version
+# 7) and once with a VerusHash 2.3 job (solution version 9).
 stratum-test: $(BUILD)/vh22-stratum-test
-	@python3 tools/mock_pool.py --port 13956 & \
-	 sleep 1; $(BUILD)/vh22-stratum-test --port 13956; rc=$$?; wait; exit $$rc
+	@python3 tools/mock_pool.py --port 13956 --solution-version 7 & \
+	 sleep 1; $(BUILD)/vh22-stratum-test --port 13956 --expect-hash 2.2; rc=$$?; wait; \
+	 test $$rc -eq 0 || exit $$rc; \
+	 python3 tools/mock_pool.py --port 13957 --solution-version 9 & \
+	 sleep 1; $(BUILD)/vh22-stratum-test --port 13957 --expect-hash 2.3; rc=$$?; wait; exit $$rc
 
 UI_OBJ = $(BUILD)/ui/tui.o $(BUILD)/ui/vh22top.o
 $(BUILD)/vh22-top: $(UI_OBJ) $(NET_OBJ) $(ENGINE_OBJ)

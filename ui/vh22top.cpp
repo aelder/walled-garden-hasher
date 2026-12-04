@@ -140,6 +140,10 @@ struct CoreLoad {
 
 static std::atomic<uint64_t> g_hashes{0};
 static std::atomic<bool> g_running{false};
+// Which VerusHash the current work uses. The pool's job decides: solution
+// version 9 and above is 2.3. Shown on the dashboard.
+static std::atomic<bool> g_hash_v2_3{false};
+static const char *hash_name() { return g_hash_v2_3.load() ? "VerusHash 2.3" : "VerusHash 2.2"; }
 
 struct Worker {
 	std::thread th;
@@ -191,6 +195,7 @@ private:
 
 		if (!pool_) {
 			h.reset(tpl_);
+			g_hash_v2_3.store(h.v2_3(), std::memory_order_relaxed);
 			uint32_t nonce = (uint32_t)idx * 0x01000000u;
 			while (g_running.load(std::memory_order_relaxed)) {
 				for (int r = 0; r < 32; ++r) {
@@ -235,6 +240,7 @@ private:
 				memcpy(ns + 7, &tag, 4);
 				set_nonce_space(tpl, ns, sizeof(ns));
 				h.reset(tpl);
+				g_hash_v2_3.store(h.v2_3(), std::memory_order_relaxed);
 				memcpy(target, j.target, sizeof(target));
 				high = target[7];
 				nonce = 0;
@@ -1244,13 +1250,15 @@ struct App {
 		snprintf(b, sizeof(b), "%d cores  ·  %dP + %dE  ·  %.0f GB", sys.ncpu, sys.nperf,
 		         sys.neff, sys.mem_gb);
 		if (last - ty >= 1) {
-			line("VerusHash 2.2  ·  AArch64", pal::kLabel, false);
+			char a[64];
+			snprintf(a, sizeof(a), "%s  ·  AArch64", hash_name());
+			line(a, pal::kLabel, false);
 			line(b, pal::kLabel, false);
 		} else {
 			// One row left: fold the two lines into the one that identifies
 			// both the algorithm and the machine.
 			char c[200];
-			snprintf(c, sizeof(c), "VerusHash 2.2  ·  %d cores  ·  %dP + %dE", sys.ncpu,
+			snprintf(c, sizeof(c), "%s  ·  %d cores  ·  %dP + %dE", hash_name(), sys.ncpu,
 			         sys.nperf, sys.neff);
 			line(c, pal::kLabel, false);
 		}
@@ -2579,7 +2587,7 @@ static const char *kVersion = "1.1.2";
 static void usage(FILE *f)
 {
 	fprintf(f,
-	        "vh22-top %s — VerusHash 2.2 miner for Apple silicon\n"
+	        "vh22-top %s — VerusHash 2.2 and 2.3 miner for Apple silicon\n"
 	        "\n"
 	        "usage: vh22-top [--version] [--help]\n"
 	        "\n"

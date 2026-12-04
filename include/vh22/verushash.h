@@ -1,4 +1,4 @@
-// VerusHash 2.2 — the whole thing, nonce in, 256-bit digest out.
+// VerusHash 2.2 and 2.3 — the whole thing, nonce in, 256-bit digest out.
 #pragma once
 
 #include "vh22/clhash.h"
@@ -17,6 +17,7 @@ struct Template {
 	v128 *key = nullptr;  // kKeyVecs vectors, owned
 	v128 fill1;
 	uint8_t first_byte = 0;
+	bool v2_3 = false;  // hash with VerusHash 2.3 instead of 2.2
 
 	Template();
 	~Template();
@@ -29,7 +30,18 @@ void hash_half(uint8_t out[64], const uint8_t *data, size_t len);
 // 276 chained Haraka256 from a 32-byte seed.
 void gen_key(const uint8_t seed[32], v128 *key_out);
 
+// Solution version that activates VerusHash 2.3 (SOLUTION_VERUSHHASH_V2_3).
+enum : uint32_t { kSolutionV2_3 = 9 };
+// The solution version of a serialized 1487-byte block header (140 header
+// bytes, the compact size fd 40 05, then the solution, whose first four bytes
+// are the little-endian version). Zero when `data` is not such a header.
+uint32_t solution_version(const uint8_t *data, size_t len);
+
+// Selects 2.3 when solution_version(data, len) >= kSolutionV2_3, as ccminer
+// does from the pool's solution; anything else hashes as 2.2.
 void build_template(Template &t, const uint8_t *data, size_t len);
+// Override the version build_template chose. Contexts pick it up on reset().
+void set_hash_version(Template &t, bool v2_3);
 // Bytes 32..42 of the working buffer carry the pool's nonce space. Patching
 // them does not disturb the key seed (bytes 0..31) or the tail fill.
 void set_nonce_space(Template &t, const uint8_t *space, size_t len);
@@ -59,6 +71,8 @@ public:
 
 	bool valid() const { return storage_ != nullptr; }
 	int lanes() const { return lanes_; }
+	// True when the loaded template hashes with VerusHash 2.3.
+	bool v2_3() const { return v2_3_; }
 
 	void reset(const Template &t);
 
@@ -95,6 +109,7 @@ private:
 	alignas(64) uint8_t half_[64];
 	v128 fill1_;
 	uint8_t first_byte_ = 0;
+	bool v2_3_ = false;
 };
 
 } // namespace vh22

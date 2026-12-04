@@ -57,8 +57,20 @@ void gen_key(const uint8_t seed[32], v128 *key_out)
 	}
 }
 
+uint32_t solution_version(const uint8_t *data, size_t len)
+{
+	if (len != 1487 || data[140] != 0xfd || data[141] != 0x40 || data[142] != 0x05)
+		return 0;
+	uint32_t version;
+	memcpy(&version, data + 143, sizeof(version));
+	return version;
+}
+
+void set_hash_version(Template &t, bool v2_3) { t.v2_3 = v2_3; }
+
 void build_template(Template &t, const uint8_t *data, size_t len)
 {
+	t.v2_3 = solution_version(data, len) >= kSolutionV2_3;
 	hash_half(t.half, data, len);
 	gen_key(t.half, t.key);
 	const v128 first = vload(t.half);
@@ -118,6 +130,7 @@ void Hasher::reset(const Template &t)
 	memcpy(half_, t.half, 64);
 	fill1_ = t.fill1;
 	first_byte_ = t.first_byte;
+	v2_3_ = t.v2_3;
 	memcpy(pristine_, t.key, kKeyBytes);
 	for (int l = 0; l < lanes_; ++l) {
 		memcpy(keys_[l], pristine_, kKeyBytes);
@@ -171,7 +184,7 @@ uint64_t Hasher::run_wave_list(const uint32_t *nonces, uint32_t high_target)
 		touched[l] = touched_[l];
 	}
 
-	clhash_wave(keys, bufs, touched, intermediate_, lanes_);
+	clhash_wave(keys, bufs, touched, intermediate_, lanes_, v2_3_);
 
 	uint64_t hit = 0;
 	for (int l = 0; l < lanes_; ++l)
@@ -185,7 +198,7 @@ uint64_t Hasher::run_wave_list(const uint32_t *nonces, uint32_t high_target)
 bool Hasher::run_one(uint32_t nonce, uint32_t high_target)
 {
 	prepare(0, nonce);
-	intermediate_[0] = clhash_scalar<false>(keys_[0], bufs_[0], touched_[0]);
+	intermediate_[0] = clhash_scalar<false>(keys_[0], bufs_[0], touched_[0], v2_3_);
 	const bool hit = finalize(0, high_target);
 	restore_key(touched_[0], keys_[0], pristine_);
 	return hit;
@@ -203,7 +216,7 @@ void Hasher::hash_exact(uint32_t nonce, uint8_t out[32]) const
 	memcpy(buf + 43, &nonce, sizeof(nonce));
 
 	uint32_t touched[kSteps];
-	const uint64_t intermediate = clhash_scalar<true>(self->scratch_, buf, touched);
+	const uint64_t intermediate = clhash_scalar<true>(self->scratch_, buf, touched, v2_3_);
 
 	const uint8x16_t repeated = vreinterpretq_u8_u64(vdupq_n_u64(intermediate));
 	vstore(buf + 48, vextq_u8(repeated, repeated, 1));

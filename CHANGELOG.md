@@ -3,6 +3,22 @@
 Notable user-visible changes are recorded here. The project follows semantic
 versioning for release tags.
 
+## Unreleased
+
+### Added
+
+- VerusHash 2.3. A job whose solution version is 9 or higher is hashed as 2.3,
+  matching [monkins1010/ccminer `Verus2.3`](https://github.com/monkins1010/ccminer/tree/Verus2.3).
+  The dashboard shows the version in use.
+- `vh22-bench --hash 2.3`.
+
+### Fixed
+
+- VerusHash 2.2 gave a wrong hash when a step's two key slots were the same
+  vector in case 3 (even side) or case 4, about 2 hashes in 1,000. The engine
+  now keeps the slot's old value, as the VerusCoin reference and current
+  ccminer do.
+
 ## 1.1.2 — 2026-08-07
 
 ### Changed

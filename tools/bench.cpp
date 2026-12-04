@@ -258,7 +258,7 @@ int main(int argc, char **argv)
 	int lanes = -1, threads = 1;
 	size_t pad = 64;
 	double seconds = 8.0;
-	bool sweep_lanes = false, sweep_pad = false, peak = false;
+	bool sweep_lanes = false, sweep_pad = false, peak = false, v2_3 = false;
 	double window_ms = 100.0;
 
 	for (int i = 1; i < argc; ++i) {
@@ -280,12 +280,16 @@ int main(int argc, char **argv)
 			peak = true;
 		else if (!strcmp(a, "--window"))
 			window_ms = atof(val());
+		else if (!strcmp(a, "--hash") && i + 1 < argc &&
+		         (!strcmp(argv[i + 1], "2.2") || !strcmp(argv[i + 1], "2.3")))
+			v2_3 = !strcmp(argv[++i], "2.3");
 		else {
 			printf("usage: vh22-bench [--lanes N|0] [--threads N] [--pad BYTES]\n"
 			       "                  [--seconds S] [--sweep-lanes] [--sweep-pad]\n"
-			       "                  [--peak] [--window MS]\n"
+			       "                  [--peak] [--window MS] [--hash 2.2|2.3]\n"
 			       "  --lanes 0 runs the single-stream kernel.\n"
-			       "  --peak    reports the fastest sampled window, not the average.\n");
+			       "  --peak    reports the fastest sampled window, not the average.\n"
+			       "  --hash    VerusHash version to benchmark; 2.2 unless given.\n");
 			return 2;
 		}
 	}
@@ -303,6 +307,8 @@ int main(int argc, char **argv)
 
 	Template tpl;
 	build_template(tpl, header, sizeof(header));
+	set_hash_version(tpl, v2_3);
+	printf("VerusHash %s\n", v2_3 ? "2.3" : "2.2");
 
 	if (!verify(tpl, 16)) {
 		printf("ERROR: wave kernel disagrees with the exact path; refusing to benchmark\n");
