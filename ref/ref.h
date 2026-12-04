@@ -54,7 +54,7 @@ inline void haraka512(uint8_t out[32], const uint8_t in[64])
 	haraka512_keyed(out, in, haraka_rc);
 }
 
-// --- VerusHash 2.2 --------------------------------------------------------
+// --- VerusHash 2.2 / 2.3 --------------------------------------------------
 
 enum : size_t {
 	KEY_BYTES = 8832,    // VERUSKEYSIZE: 8 KB mutable + 40 round constants
@@ -66,8 +66,12 @@ enum : size_t {
 void gen_key(const uint8_t seed[32], u128 *key_out /* KEY_VECS entries */);
 
 // The 32-iteration clhash walk. Mutates `key`; records the two touched slot
-// indices per step into touched[32] as (prand | prandex << 16).
-uint64_t clhash(u128 *key, const uint8_t buf[64], uint32_t touched[STEPS]);
+// indices per step into touched[32] as (prand | prandex << 16). `v2_3` adds
+// VerusHash 2.3's per-step mixing (solution version >= 9).
+uint64_t clhash(u128 *key, const uint8_t buf[64], uint32_t touched[STEPS], bool v2_3 = false);
+
+// Solution version that activates VerusHash 2.3 (SOLUTION_VERUSHHASH_V2_3).
+enum : uint32_t { SOLUTION_V2_3 = 9 };
 
 // Everything before the nonce: Haraka512 chain over the header, then the
 // 16-byte tail fill. Produces the 64-byte working buffer.
@@ -75,7 +79,7 @@ void hash_half(uint8_t out[64], const uint8_t *data, size_t len);
 
 // One complete nonce evaluation, given a pristine key. Leaves `key` untouched.
 void hash_nonce(uint8_t out[32], const uint8_t half[64], const u128 *pristine_key,
-                uint32_t nonce);
+                uint32_t nonce, bool v2_3 = false);
 
 } // namespace ref
 } // namespace vh22

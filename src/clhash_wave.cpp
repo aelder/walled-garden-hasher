@@ -30,21 +30,32 @@
 // conflict, and only then does lane count scale monotonically.
 #include "vh22/clhash.h"
 
+#include <type_traits>
+
 namespace vh22 {
 namespace {
 
+// V23 selects VerusHash 2.3 throughout this file: each lane then carries the
+// larger StepConst23, and the bodies get tracked key pointers so the 2.3 step
+// can use the two vectors a body just stored without loading them back.
+template <bool V23>
 struct alignas(64) WaveCtx {
-	StepConst k;
+	typename std::conditional<V23, StepConst23, StepConst>::type k;
 	v128 acc;
 	uint64_t sel;
 	v128 *key;
 	uint32_t *touched;
 };
 
-using Body = void (*)(v128 &, uint64_t, const StepConst &, v128 *, v128 *);
+template <bool V23>
+using StepPtr = typename std::conditional<V23, Tracked, v128 *>::type;
 
+template <bool V23>
+using Body = void (*)(v128 &, uint64_t, const StepConst &, StepPtr<V23>, StepPtr<V23>);
+
+template <bool V23>
 struct WaveState {
-	WaveCtx *ctx;
+	WaveCtx<V23> *ctx;
 	uint8_t (*buckets)[8][kMaxLanes];
 	uint8_t (*bucklen)[8];
 	uint32_t *nonempty;
@@ -85,7 +96,8 @@ struct WaveState {
 
 // A lane's tail: publish acc, derive the next selector, drop the lane into its
 // next-wave bucket, and start the two random key loads a full wave ahead.
-VH_INLINE void lane_tail(WaveState &w, WaveCtx &c, v128 acc, int nxt, uint8_t lane)
+template <bool V23>
+VH_INLINE void lane_tail(WaveState<V23> &w, WaveCtx<V23> &c, v128 acc, int nxt, uint8_t lane)
 {
 	c.acc = acc;
 	const uint64_t nsel = vlow64(acc);
@@ -113,28 +125,43 @@ VH_INLINE void lane_tail(WaveState &w, WaveCtx &c, v128 acc, int nxt, uint8_t la
 #endif
 }
 
-template <Body Fn>
-VH_INLINE void run_bucket(WaveState &w, const uint8_t *lanes, int cnt, int step, int nxt)
+template <bool V23, Body<V23> Fn>
+VH_INLINE void run_bucket(WaveState<V23> &w, const uint8_t *lanes, int cnt, int step, int nxt)
 {
+	const v128 rcst = detail::v23_rcst(step);
+	(void)rcst;
 	for (int j = 0; j < cnt; ++j) {
 		const uint8_t lane = lanes[j];
-		WaveCtx &c = w.ctx[lane];
+		WaveCtx<V23> &c = w.ctx[lane];
 		const uint64_t selector = c.sel;
 		const uint32_t prand_idx = (uint32_t)((selector >> 5) & 511);
 		const uint32_t prandex_idx = (uint32_t)((selector >> 32) & 511);
 		c.touched[step] = prand_idx | (prandex_idx << 16);
 
 		v128 acc = c.acc;
-		Fn(acc, selector, c.k, c.key + prand_idx, c.key + prandex_idx);
+		if constexpr (V23) {
+			v128 wa, wb;
+			Fn(acc, selector, c.k, Tracked{c.key + prand_idx, &wa},
+			   Tracked{c.key + prandex_idx, &wb});
+			// One slot written twice holds a single vector, so the XOR of
+			// the two slots is zero whatever the two stores were.
+			v128 written = vxor(wa, wb);
+			if (prand_idx == prandex_idx)
+				written = vzero();
+			acc = detail::v23_mix(acc, selector, c.k, written, rcst);
+		} else {
+			Fn(acc, selector, c.k, c.key + prand_idx, c.key + prandex_idx);
+		}
 		lane_tail(w, c, acc, nxt, lane);
 	}
 }
 
 #if !VH22_WAVE_BUCKET
 // One lane, dispatched on its own case. Used only by the unbucketed control.
-VH_INLINE void run_bucket_one(WaveState &w, uint8_t lane, int step, int nxt)
+template <bool V23>
+VH_INLINE void run_bucket_one(WaveState<V23> &w, uint8_t lane, int step, int nxt)
 {
-	WaveCtx &c = w.ctx[lane];
+	WaveCtx<V23> &c = w.ctx[lane];
 	const uint64_t selector = c.sel;
 	const uint32_t prand_idx = (uint32_t)((selector >> 5) & 511);
 	const uint32_t prandex_idx = (uint32_t)((selector >> 32) & 511);
@@ -153,30 +180,28 @@ VH_INLINE void run_bucket_one(WaveState &w, uint8_t lane, int step, int nxt)
 	case 6: detail::case6<false>(acc, selector, c.k, prand, prandex); break;
 	default: detail::case7<false>(acc, selector, c.k, prand, prandex); break;
 	}
+	if constexpr (V23)
+		acc = detail::v23_mix(acc, selector, c.k, vxor(vload(prand), vload(prandex)),
+		                      detail::v23_rcst(step));
 	lane_tail(w, c, acc, nxt, lane);
 }
 #endif
 
-} // namespace
-
-void clhash_wave(v128 *const *keys, const uint8_t *const *bufs, uint32_t *const *touched,
-                 uint64_t *out, int nlanes)
+// One copy of the wave per hash version, kept out of line: inlining both into
+// one function makes them share a stack frame and costs the 2.2 path speed.
+template <bool V23>
+__attribute__((noinline)) void wave_impl(v128 *const *keys, const uint8_t *const *bufs,
+                                         uint32_t *const *touched, uint64_t *out, int n)
 {
-	if (nlanes < 1)
-		nlanes = 1;
-	if (nlanes > kMaxLanes)
-		nlanes = kMaxLanes;
-	const int n = nlanes;
-
-	alignas(64) WaveCtx ctx[kMaxLanes];
+	alignas(64) WaveCtx<V23> ctx[kMaxLanes];
 	alignas(64) uint8_t buckets[2][8][kMaxLanes];
 	uint8_t bucklen[2][8] = {{0}, {0}};
 	uint32_t nonempty[2] = {0, 0};
 
-	WaveState w = {ctx, buckets, bucklen, nonempty};
+	WaveState<V23> w = {ctx, buckets, bucklen, nonempty};
 
 	for (int l = 0; l < n; ++l) {
-		WaveCtx &c = ctx[l];
+		WaveCtx<V23> &c = ctx[l];
 		step_const_init(c.k, bufs[l]);
 		c.key = keys[l];
 		c.touched = touched[l];
@@ -205,14 +230,14 @@ void clhash_wave(v128 *const *keys, const uint8_t *const *bufs, uint32_t *const 
 			const uint8_t *lanes = buckets[par][cs];
 			const int cnt = bucklen[par][cs];
 			switch (cs) {
-			case 0: run_bucket<detail::case0<false>>(w, lanes, cnt, step, nxt); break;
-			case 1: run_bucket<detail::case1<false>>(w, lanes, cnt, step, nxt); break;
-			case 2: run_bucket<detail::case2<false>>(w, lanes, cnt, step, nxt); break;
-			case 3: run_bucket<detail::case3<false>>(w, lanes, cnt, step, nxt); break;
-			case 4: run_bucket<detail::case4<false>>(w, lanes, cnt, step, nxt); break;
-			case 5: run_bucket<detail::case5<false>>(w, lanes, cnt, step, nxt); break;
-			case 6: run_bucket<detail::case6<false>>(w, lanes, cnt, step, nxt); break;
-			default: run_bucket<detail::case7<false>>(w, lanes, cnt, step, nxt); break;
+			case 0: run_bucket<V23, detail::case0<false, StepPtr<V23>>>(w, lanes, cnt, step, nxt); break;
+			case 1: run_bucket<V23, detail::case1<false, StepPtr<V23>>>(w, lanes, cnt, step, nxt); break;
+			case 2: run_bucket<V23, detail::case2<false, StepPtr<V23>>>(w, lanes, cnt, step, nxt); break;
+			case 3: run_bucket<V23, detail::case3<false, StepPtr<V23>>>(w, lanes, cnt, step, nxt); break;
+			case 4: run_bucket<V23, detail::case4<false, StepPtr<V23>>>(w, lanes, cnt, step, nxt); break;
+			case 5: run_bucket<V23, detail::case5<false, StepPtr<V23>>>(w, lanes, cnt, step, nxt); break;
+			case 6: run_bucket<V23, detail::case6<false, StepPtr<V23>>>(w, lanes, cnt, step, nxt); break;
+			default: run_bucket<V23, detail::case7<false, StepPtr<V23>>>(w, lanes, cnt, step, nxt); break;
 			}
 		}
 
@@ -235,6 +260,21 @@ void clhash_wave(v128 *const *keys, const uint8_t *const *bufs, uint32_t *const 
 	const v128 length_hash = vfrom_u64(0x10000);
 	for (int l = 0; l < n; ++l)
 		out[l] = precomp_reduction64(vxor(ctx[l].acc, length_hash));
+}
+
+} // namespace
+
+void clhash_wave(v128 *const *keys, const uint8_t *const *bufs, uint32_t *const *touched,
+                 uint64_t *out, int nlanes, bool v2_3)
+{
+	if (nlanes < 1)
+		nlanes = 1;
+	if (nlanes > kMaxLanes)
+		nlanes = kMaxLanes;
+	if (v2_3)
+		wave_impl<true>(keys, bufs, touched, out, nlanes);
+	else
+		wave_impl<false>(keys, bufs, touched, out, nlanes);
 }
 
 } // namespace vh22

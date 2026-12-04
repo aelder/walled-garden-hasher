@@ -30,9 +30,14 @@ int main(int argc, char **argv)
 	cfg.port = "13956";
 	cfg.user = "RTestWorker.vh22";
 	cfg.pass = "x";
-	for (int i = 1; i < argc; ++i)
+	// --expect-hash 2.2|2.3: the hash version the pool's job must select.
+	int expect_v2_3 = -1;
+	for (int i = 1; i < argc; ++i) {
 		if (!strcmp(argv[i], "--port") && i + 1 < argc)
 			cfg.port = argv[++i];
+		else if (!strcmp(argv[i], "--expect-hash") && i + 1 < argc)
+			expect_v2_3 = !strcmp(argv[++i], "2.3");
+	}
 
 	stratum::Client client;
 	client.start(cfg);
@@ -80,13 +85,22 @@ int main(int argc, char **argv)
 	build_template(tpl, pre, stratum::kFullBytes);
 	set_nonce_space(tpl, job.nonce_space, sizeof(job.nonce_space));
 
+	// Solution version 9 and above is VerusHash 2.3; the job alone decides.
+	printf("  solution version %d, hashing VerusHash %s\n", job.solution[0],
+	       tpl.v2_3 ? "2.3" : "2.2");
+	check(tpl.v2_3 == (job.solution[0] >= 9), "hash version follows the solution version");
+	if (expect_v2_3 >= 0)
+		check(tpl.v2_3 == (expect_v2_3 == 1), "hash version is the one expected");
+
 	Hasher h(64);
 	check(h.valid(), "hasher allocated");
 	h.reset(tpl);
+	check(h.v2_3() == tpl.v2_3, "mining context uses the job's hash version");
 
 	bool found = false;
 	uint32_t found_nonce = 0;
-	for (uint32_t base = 0; base < 400000 && !found; base += (uint32_t)h.lanes()) {
+	// The mock's target passes one hash in 2^20; this many nonces cannot miss.
+	for (uint32_t base = 0; base < (1u << 26) && !found; base += (uint32_t)h.lanes()) {
 		const uint64_t hit = h.run_wave(base, job.target[7]);
 		if (!hit)
 			continue;
@@ -107,6 +121,21 @@ int main(int argc, char **argv)
 		}
 	}
 	check(found, "found a share at the pool's target");
+
+	// The other hash version must not also call this nonce a share, or the
+	// version selection above would be untested by the share itself.
+	if (found) {
+		Template other;
+		build_template(other, pre, stratum::kFullBytes);
+		set_nonce_space(other, job.nonce_space, sizeof(job.nonce_space));
+		set_hash_version(other, !tpl.v2_3);
+		Hasher oh(1);
+		oh.reset(other);
+		uint8_t a[32], b[32];
+		h.hash_exact(found_nonce, a);
+		oh.hash_exact(found_nonce, b);
+		check(memcmp(a, b, 32) != 0, "the other hash version gives another digest");
+	}
 
 	// The check the framing tests cannot make.
 	//

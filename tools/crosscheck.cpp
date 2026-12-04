@@ -4,7 +4,8 @@
 // it. That leaves one gap: whether the transcription itself is faithful to the
 // implementation that is actually mining. This closes it by linking the
 // upstream sse2neon build directly and comparing every stage -- Haraka512, the
-// key expansion, the clhash walk and its key mutation, and the final digest.
+// key expansion, the clhash walk and its key mutation, and the final digest --
+// for VerusHash 2.2 and for VerusHash 2.3.
 //
 // Built only by `make crosscheck`, because it reaches outside the tree.
 #include "vh22/verushash.h"
@@ -22,6 +23,24 @@ void haraka512_keyed(unsigned char *out, const unsigned char *in, const void *rc
 unsigned long long verusclhashv2_2(void *random, const unsigned char buf[64],
                                    unsigned long long keyMask, unsigned *fixrand,
                                    unsigned *fixrandex, void *g_prand, void *g_prandex);
+unsigned long long verusclhashv2_3(void *random, const unsigned char buf[64],
+                                   unsigned long long keyMask, unsigned *fixrand,
+                                   unsigned *fixrandex, void *g_prand, void *g_prandex);
+}
+
+// One upstream walk. Upstream records the two slot indices of each step and
+// the vectors they held, which is what its FixKey restores from; `touched`
+// gets the indices packed the way this engine packs them.
+static uint64_t clhash(bool v2_3, void *key, const unsigned char buf[64], uint32_t touched[32])
+{
+	unsigned fixrand[32], fixrandex[32];
+	alignas(16) unsigned char g_prand[32 * 16], g_prandex[32 * 16];
+	const uint64_t out =
+		v2_3 ? verusclhashv2_3(key, buf, 511, fixrand, fixrandex, g_prand, g_prandex)
+		     : verusclhashv2_2(key, buf, 511, fixrand, fixrandex, g_prand, g_prandex);
+	for (int i = 0; i < 32; ++i)
+		touched[i] = fixrand[i] | (fixrandex[i] << 16);
+	return out;
 }
 } // namespace upstream
 
@@ -132,29 +151,39 @@ int main()
 		check(memcmp(a, b, 32) == 0, "haraka256 == upstream");
 	}
 
-	// The clhash walk, its intermediate, and the key it leaves behind.
-	for (int i = 0; i < 300; ++i) {
+	// The clhash walk, its intermediate, and the key it leaves behind. Enough
+	// walks that a few hundred steps have both slots on the same vector, where
+	// the store order of cases 3 and 4 is decided.
+	int aliased = 0;
+	for (int i = 0; i < 6000; ++i) {
+		const bool v2_3 = i & 1;
 		alignas(64) uint8_t k_mine[kKeyBytes], k_up[kKeyBytes], buf[64];
 		rng.fill(k_mine, kKeyBytes);
 		memcpy(k_up, k_mine, kKeyBytes);
 		rng.fill(buf, 64);
 
 		uint32_t t_mine[kSteps], t_up[kSteps];
-		const uint64_t mine = clhash_scalar<true>((v128 *)k_mine, buf, t_mine);
-		const uint64_t up = upstream::verusclhashv2_2(k_up, buf, 511, t_up, nullptr,
-		                                              nullptr, nullptr);
-		check(mine == up, "clhash intermediate == upstream");
+		const uint64_t mine = clhash_scalar<true>((v128 *)k_mine, buf, t_mine, v2_3);
+		const uint64_t up = upstream::clhash(v2_3, k_up, buf, t_up);
+		check(mine == up, v2_3 ? "clhash 2.3 intermediate == upstream"
+		                       : "clhash 2.2 intermediate == upstream");
 		check(memcmp(k_mine, k_up, kKeyBytes) == 0, "clhash key mutation == upstream");
 		check(memcmp(t_mine, t_up, sizeof(t_mine)) == 0, "touched slots == upstream");
+		for (int s = 0; s < kSteps; ++s)
+			aliased += (t_up[s] & 0xffff) == (t_up[s] >> 16);
 	}
+	printf("  %d walk steps had both key slots on one vector\n", aliased);
+	check(aliased >= 200, "aliased steps were exercised");
 
-	// The whole pipeline, header to digest.
-	for (int i = 0; i < 8; ++i) {
+	// The whole pipeline, header to digest, for both hash versions.
+	for (int i = 0; i < 16; ++i) {
+		const bool v2_3 = i & 1;
 		uint8_t header[1487];
 		rng.fill(header, sizeof(header));
 
 		Template tpl;
 		build_template(tpl, header, sizeof(header));
+		set_hash_version(tpl, v2_3);
 
 		alignas(64) uint8_t up_half[64];
 		upstream_hash_half(up_half, header, sizeof(header));
@@ -184,8 +213,7 @@ int main()
 			memcpy(work + 43, &nonce, 4);
 
 			uint32_t touched[kSteps];
-			const uint64_t im = upstream::verusclhashv2_2(key, work, 511, touched,
-			                                              nullptr, nullptr, nullptr);
+			const uint64_t im = upstream::clhash(v2_3, key, work, touched);
 			uint8_t im8[8];
 			memcpy(im8, &im, 8);
 			work[47] = im8[0];
@@ -195,7 +223,8 @@ int main()
 			uint8_t want[32];
 			upstream::haraka512_keyed(want, work, key + (im & 511) * 16);
 			check(memcmp(h.hash_of(lane), want, 32) == 0,
-			      "full VerusHash 2.2 digest == upstream");
+			      v2_3 ? "full VerusHash 2.3 digest == upstream"
+			           : "full VerusHash 2.2 digest == upstream");
 
 			uint8_t exact[32];
 			h.hash_exact(nonce, exact);

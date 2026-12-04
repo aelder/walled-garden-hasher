@@ -51,6 +51,7 @@ typedef unsigned char u_char;
 
 #endif
 #include "haraka.h"
+#include "haraka_portable.h"
 enum {
     // Verus Key size must include the equivalent size of a Haraka key
     // after the first part.
@@ -131,21 +132,8 @@ uint64_t verusclhashv2_1(void * random, const unsigned char buf[64], uint64_t ke
 	u128 *g_prand, u128 *g_prandex);
 uint64_t verusclhashv2_2(void * random, const unsigned char buf[64], uint64_t keyMask, uint32_t *fixrand, uint32_t *fixrandex,
 	u128 *g_prand, u128 *g_prandex);
-#ifdef ARM
-void verusclhashv2_2_dual(
-	void *__restrict random0, const unsigned char *__restrict buf0,
-	uint32_t *__restrict touched0,
-	void *__restrict random1, const unsigned char *__restrict buf1,
-	uint32_t *__restrict touched1, uint64_t *__restrict out);
-
-/* N-lane wave kernel: nlanes independent hashes advance in lockstep, one
- * step per wave, executed in case-sorted order so the indirect dispatch
- * sees runs of identical targets. 2 <= nlanes <= VERUS_WAVE_MAX_LANES. */
-#define VERUS_WAVE_MAX_LANES 64
-void verusclhashv2_2_wave(
-	void *const *randoms, const unsigned char *const *bufs,
-	uint32_t *const *touched, uint64_t *out, int nlanes);
-#endif
+uint64_t verusclhashv2_3(void * random, const unsigned char buf[64], uint64_t keyMask, uint32_t *fixrand, uint32_t *fixrandex,
+	u128 *g_prand, u128 *g_prandex);
 uint64_t verusclhash_port(void * random, const unsigned char buf[64], uint64_t keyMask, uint32_t *fixrand, uint32_t *fixrandex,
 	u128 *g_prand, u128 *g_prandex);
 

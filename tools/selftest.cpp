@@ -186,9 +186,21 @@ struct KeyPair {
 	}
 };
 
-static void test_clhash_scalar()
+// Two slots coincide on about one step in 512, and that is where the store
+// order of cases 3 and 4 and the 2.3 step's view of the key are decided.
+// Counted so the tests can show they covered it.
+static int g_aliased_steps = 0;
+static void count_aliased(const uint32_t *touched)
 {
-	printf("clhash (scalar)\n");
+	for (int i = 0; i < kSteps; ++i)
+		g_aliased_steps += (touched[i] & 0xffff) == (touched[i] >> 16);
+}
+
+static const char *version_name(bool v2_3) { return v2_3 ? "2.3" : "2.2"; }
+
+static void test_clhash_scalar(bool v2_3)
+{
+	printf("clhash (scalar, %s)\n", version_name(v2_3));
 	Rng rng(3);
 	for (int trial = 0; trial < 3000; ++trial) {
 		KeyPair kp;
@@ -197,8 +209,9 @@ static void test_clhash_scalar()
 		rng.fill(buf, 64);
 
 		uint32_t t_opt[kSteps], t_ref[kSteps];
-		const uint64_t got = clhash_scalar<true>((v128 *)kp.opt, buf, t_opt);
-		const uint64_t want = ref::clhash((ref::u128 *)kp.reference, buf, t_ref);
+		const uint64_t got = clhash_scalar<true>((v128 *)kp.opt, buf, t_opt, v2_3);
+		const uint64_t want = ref::clhash((ref::u128 *)kp.reference, buf, t_ref, v2_3);
+		count_aliased(t_ref);
 
 		check(got == want, "clhash intermediate == reference");
 		check(same(kp.opt, kp.reference, kKeyBytes), "mutated key == reference");
@@ -208,11 +221,15 @@ static void test_clhash_scalar()
 	      "reduction shuffle index stayed in [0,15] (justifies dropping AND #0x8F)");
 }
 
-static void test_clhash_wave()
+static void test_clhash_wave(bool v2_3)
 {
-	printf("clhash (wave)\n");
+	printf("clhash (wave, %s)\n", version_name(v2_3));
 	Rng rng(4);
-	for (int lanes : {1, 2, 3, 5, 8, 16, 31, 32, 64}) {
+	// The last sizes repeat so the wave sees a few thousand lanes, enough to
+	// meet aliased slots in every case.
+	for (int lanes : {1, 2, 3, 5, 8, 16, 31, 32, 64, 64, 64, 64, 64, 64, 64, 64, 64,
+	                  64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64,
+	                  64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64}) {
 		KeyPair kp[kMaxLanes];
 		alignas(64) uint8_t bufs[kMaxLanes][64];
 		v128 *keyp[kMaxLanes];
@@ -228,12 +245,13 @@ static void test_clhash_wave()
 			bufp[l] = bufs[l];
 			touchp[l] = touched[l];
 		}
-		clhash_wave(keyp, bufp, touchp, out, lanes);
+		clhash_wave(keyp, bufp, touchp, out, lanes, v2_3);
 
 		for (int l = 0; l < lanes; ++l) {
 			uint32_t t_ref[kSteps];
 			const uint64_t want =
-				ref::clhash((ref::u128 *)kp[l].reference, bufs[l], t_ref);
+				ref::clhash((ref::u128 *)kp[l].reference, bufs[l], t_ref, v2_3);
+			count_aliased(t_ref);
 			check(out[l] == want, "wave lane intermediate == reference");
 			check(same(kp[l].opt, kp[l].reference, kKeyBytes),
 			      "wave lane key == reference");
@@ -313,9 +331,9 @@ static void test_constructed_saturation()
 
 // --- full pipeline --------------------------------------------------------
 
-static void test_full_hash()
+static void test_full_hash(bool v2_3)
 {
-	printf("full VerusHash 2.2\n");
+	printf("full VerusHash %s\n", version_name(v2_3));
 	Rng rng(6);
 
 	for (int trial = 0; trial < 24; ++trial) {
@@ -324,6 +342,8 @@ static void test_full_hash()
 
 		Template tpl;
 		build_template(tpl, header, sizeof(header));
+		check(!tpl.v2_3, "a header without a solution hashes as 2.2");
+		set_hash_version(tpl, v2_3);
 
 		// The reference builds its own half and key from the same header.
 		uint8_t ref_half[64];
@@ -337,11 +357,12 @@ static void test_full_hash()
 		Hasher h(8);
 		check(h.valid(), "hasher allocated");
 		h.reset(tpl);
+		check(h.v2_3() == v2_3, "the context takes its version from the template");
 
 		for (uint32_t nonce = 0; nonce < 12; ++nonce) {
 			uint8_t got[32], want[32];
 			h.hash_exact(nonce, got);
-			ref::hash_nonce(want, ref_half, ref_key, nonce);
+			ref::hash_nonce(want, ref_half, ref_key, nonce, v2_3);
 			check(same(got, want, 32), "hash_exact == reference");
 		}
 
@@ -355,7 +376,7 @@ static void test_full_hash()
 		      "wide-open pre-filter accepts every lane");
 		for (int l = 0; l < h.lanes(); ++l) {
 			uint8_t want[32];
-			ref::hash_nonce(want, ref_half, ref_key, 1000 + (uint32_t)l);
+			ref::hash_nonce(want, ref_half, ref_key, 1000 + (uint32_t)l, v2_3);
 			check(same(h.hash_of(l), want, 32), "wave digest == reference");
 			check(hash_meets_target(h.hash_of(l), open_target),
 			      "target comparison sanity");
@@ -365,17 +386,58 @@ static void test_full_hash()
 		for (uint32_t nonce = 2000; nonce < 2004; ++nonce) {
 			uint8_t want[32];
 			check(h.run_one(nonce, 0xffffffff), "run_one pre-filter accepts");
-			ref::hash_nonce(want, ref_half, ref_key, nonce);
+			ref::hash_nonce(want, ref_half, ref_key, nonce, v2_3);
 			check(same(h.hash_of(0), want, 32), "run_one digest == reference");
 		}
 	}
 }
 
+// The version comes from the solution the pool sends: the first four bytes
+// after the 140-byte header and its three-byte length prefix.
+static void test_version_selection()
+{
+	printf("hash version from the solution\n");
+	Rng rng(8);
+	uint8_t header[1487];
+	rng.fill(header, sizeof(header));
+	header[140] = 0xfd;
+	header[141] = 0x40;
+	header[142] = 0x05;
+
+	uint8_t ref_half[64];
+	static ref::u128 ref_key[ref::KEY_VECS];
+	Hasher h(16);
+	Template tpl;
+	for (uint32_t version : {0u, 1u, 6u, 7u, 8u, 9u, 10u, 255u}) {
+		memcpy(header + 143, &version, sizeof(version));
+		const bool want_v2_3 = version >= 9;
+		check(solution_version(header, sizeof(header)) == version, "solution version read");
+		build_template(tpl, header, sizeof(header));
+		check(tpl.v2_3 == want_v2_3, "2.3 exactly from solution version 9");
+
+		// One context follows the chain across the activation.
+		h.reset(tpl);
+		ref::hash_half(ref_half, header, sizeof(header));
+		ref::gen_key(ref_half, ref_key);
+		h.run_wave(500, 0xffffffff);
+		for (int l = 0; l < h.lanes(); ++l) {
+			uint8_t want[32], other[32];
+			ref::hash_nonce(want, ref_half, ref_key, 500 + (uint32_t)l, want_v2_3);
+			ref::hash_nonce(other, ref_half, ref_key, 500 + (uint32_t)l, !want_v2_3);
+			check(same(h.hash_of(l), want, 32), "digest uses the selected version");
+			check(!same(want, other, 32), "2.2 and 2.3 digests differ");
+		}
+	}
+	check(solution_version(header, 1486) == 0, "a short header has no solution version");
+	header[141] = 0x41;
+	check(solution_version(header, sizeof(header)) == 0, "a wrong length prefix is not a solution");
+}
+
 // The restore path is what makes 8 KB of mutable state per stream affordable;
 // a leak there corrupts every subsequent nonce silently.
-static void test_key_restore()
+static void test_key_restore(bool v2_3)
 {
-	printf("key restore\n");
+	printf("key restore (%s)\n", version_name(v2_3));
 	Rng rng(7);
 	alignas(64) uint8_t pristine[kKeyBytes], live[kKeyBytes];
 	rng.fill(pristine, kKeyBytes);
@@ -385,7 +447,7 @@ static void test_key_restore()
 		alignas(64) uint8_t buf[64];
 		rng.fill(buf, 64);
 		uint32_t touched[kSteps];
-		clhash_scalar<false>((v128 *)live, buf, touched);
+		clhash_scalar<false>((v128 *)live, buf, touched, v2_3);
 		check(!same(live, pristine, kKeyBytes), "walk mutated the key");
 		restore_key(touched, (v128 *)live, (const v128 *)pristine);
 		check(same(live, pristine, kKeyBytes), "restore_key returns to pristine");
@@ -397,12 +459,19 @@ int main()
 	printf("vh22 differential self-test\n\n");
 	test_primitives();
 	test_haraka();
-	test_clhash_scalar();
-	test_clhash_wave();
+	for (bool v2_3 : {false, true}) {
+		test_clhash_scalar(v2_3);
+		test_clhash_wave(v2_3);
+	}
 	test_constructed_saturation();
-	test_key_restore();
-	test_full_hash();
+	for (bool v2_3 : {false, true}) {
+		test_key_restore(v2_3);
+		test_full_hash(v2_3);
+	}
+	test_version_selection();
 
+	printf("    walks covered %d steps whose two key slots coincide\n", g_aliased_steps);
+	check(g_aliased_steps >= 400, "aliased steps were exercised");
 	printf("\n%d checks, %d failures\n", g_checks, g_fail);
 	return g_fail ? 1 : 0;
 }

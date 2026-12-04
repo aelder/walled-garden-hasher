@@ -7,9 +7,13 @@
 [![Status](https://img.shields.io/badge/status-beta-orange)](DISCLAIMER.md)
 ![Platform](https://img.shields.io/badge/platform-macOS%20Apple%20silicon-black?logo=apple)
 
-A CPU-only VerusHash 2.2 miner built specifically for Apple silicon. It ships as
+A CPU-only VerusHash miner built specifically for Apple silicon. It ships as
 one dependency-free binary with a native ARM engine, a Verus PBaaS stratum
 client, and the `vh22-top` terminal interface.
+
+It mines VerusHash 2.2 and VerusHash 2.3. The pool's work decides which: a job
+with solution version 9 or higher is hashed as 2.3, and the dashboard shows the
+version in use. There is nothing to configure.
 
 ## Install with Homebrew
 
@@ -45,7 +49,9 @@ The hashing engine uses ARM crypto intrinsics directly instead of translating
 x86 intrinsics through `sse2neon`. On an M5 MacBook Air it measured 4.97 MH/s
 on one thread and 29.28 MH/s sustained on ten threads. See
 [`docs/ENGINEERING.md`](docs/ENGINEERING.md) for the benchmark conditions,
-architecture, and correctness notes.
+architecture, and correctness notes. Those figures are VerusHash 2.2.
+VerusHash 2.3 does more work per hash and measured about 11% slower on an
+M2 Max.
 
 ## Requirements
 
@@ -119,6 +125,9 @@ make test            # differential checks against the from-spec reference
 make stratum-test    # exercise the share path against the mock pool
 make bench           # run the throughput benchmark
 ```
+
+The benchmark hashes VerusHash 2.2 unless told otherwise:
+`build/vh22-bench --hash 2.3`.
 
 The independent cross-check uses the vendored Verus sources and the `sse2neon`
 submodule:

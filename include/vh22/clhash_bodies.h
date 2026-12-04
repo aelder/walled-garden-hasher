@@ -1,4 +1,4 @@
-// The eight CLHash step bodies.
+// The eight CLHash step bodies, and the VerusHash 2.3 step that follows them.
 //
 // Every body is bit-exact against ref/ref.cpp; the differential harness is
 // what makes that a claim rather than a hope. Two of them are restructured
@@ -34,6 +34,22 @@ struct StepConst {
 	v128 clprod[4];
 };
 
+// VerusHash 2.3 adds a mixing step to the end of every CLHash step (solution
+// version >= 9). With p, q, px, qx = pbuf[b], pbuf[b^1], pbuf[b^2], pbuf[b^3]
+// and R = (step + 1) in the low half under an all-ones high half:
+//
+//   clp  = CL(p ^ qx ^ key[prand] ^ key[prandex])     the slots as just written
+//   clq  = CL(q ^ px ^ (p ^ clp ^ R))
+//   acc ^= clp ^ clq ^ R
+//
+// Both buffer terms are per-hash invariants of the base b, so the step itself
+// is two carry-less products and five EORs: mixp[b] = p ^ qx and
+// mixq[b] = q ^ px ^ p, which is the XOR of all four vectors less qx.
+struct StepConst23 : StepConst {
+	v128 mixp[4];
+	v128 mixq[4];
+};
+
 namespace detail {
 
 template <bool Exact>
@@ -50,9 +66,8 @@ VH_INLINE v128 mhrs(v128 a, v128 b)
 // index with bit 0 flipped. Both stay inside pbuf_copy[0..3].
 VH_INLINE int base_of(uint64_t selector) { return (int)(selector & 3); }
 
-template <bool Exact>
-VH_INLINE void case0(v128 &acc, uint64_t selector, const StepConst &k, v128 *prand,
-                     v128 *prandex)
+template <bool Exact, class P = v128 *>
+VH_INLINE void case0(v128 &acc, uint64_t selector, const StepConst &k, P prand, P prandex)
 {
 	const int b = base_of(selector);
 	const v128 temp1 = vload(prandex);
@@ -68,9 +83,8 @@ VH_INLINE void case0(v128 &acc, uint64_t selector, const StepConst &k, v128 *pra
 	vstore(prandex, vxor(mhrs<Exact>(acc, temp12), temp12));
 }
 
-template <bool Exact>
-VH_INLINE void case1(v128 &acc, uint64_t selector, const StepConst &k, v128 *prand,
-                     v128 *prandex)
+template <bool Exact, class P = v128 *>
+VH_INLINE void case1(v128 &acc, uint64_t selector, const StepConst &k, P prand, P prandex)
 {
 	const int b = base_of(selector);
 	const v128 temp1 = vload(prand);
@@ -87,9 +101,8 @@ VH_INLINE void case1(v128 &acc, uint64_t selector, const StepConst &k, v128 *pra
 	vstore(prand, vxor(mhrs<Exact>(acc, temp12), temp12));
 }
 
-template <bool Exact>
-VH_INLINE void case2(v128 &acc, uint64_t selector, const StepConst &k, v128 *prand,
-                     v128 *prandex)
+template <bool Exact, class P = v128 *>
+VH_INLINE void case2(v128 &acc, uint64_t selector, const StepConst &k, P prand, P prandex)
 {
 	const int b = base_of(selector);
 	const v128 temp1 = vload(prandex);
@@ -106,9 +119,8 @@ VH_INLINE void case2(v128 &acc, uint64_t selector, const StepConst &k, v128 *pra
 	vstore(prandex, vxor(mhrs<Exact>(acc, temp12), temp12));
 }
 
-template <bool Exact>
-VH_INLINE void case3(v128 &acc, uint64_t selector, const StepConst &k, v128 *prand,
-                     v128 *prandex)
+template <bool Exact, class P = v128 *>
+VH_INLINE void case3(v128 &acc, uint64_t selector, const StepConst &k, P prand, P prandex)
 {
 	const int b = base_of(selector);
 	const v128 temp1 = vload(prand);
@@ -131,12 +143,10 @@ VH_INLINE void case3(v128 &acc, uint64_t selector, const StepConst &k, v128 *pra
 	// bucketed dispatch cannot help with a branch *inside* a body. Both sides
 	// are cheap, so compute both and select.
 	//
-	// The two sides do not just differ in value, they store in opposite
-	// orders: the odd side writes prandex then prand, the even side writes
-	// prand then prandex. That is only observable when the two slots are the
-	// same vector, which happens 1 time in 512 -- and then the second store
-	// wins, so the sides disagree about the surviving value. Folding the
-	// alias case into the selected value lets one store order serve both.
+	// Both sides load prandex, store prandex, then store prand, so one store
+	// order serves both. The even side moves the old prandex value to prand;
+	// when the two slots are the same vector (1 time in 512) that slot keeps
+	// its old value, as in the VerusCoin reference.
 	const v128 temp12 = vload(prandex);
 	const v128 acc_odd =
 		vxor(vxor(vclmul_self(vxor(temp12, k.pbuf[b])), k.clprod[b]), acc);
@@ -144,11 +154,10 @@ VH_INLINE void case3(v128 &acc, uint64_t selector, const StepConst &k, v128 *pra
 	const v128 tempb2 = vxor(mhrs<Exact>(acc_odd, temp12), temp12);
 
 	const v128 odd = vdupq_n_u8((dividend & 1) ? 0xff : 0x00);
-	const v128 alias = vdupq_n_u8(prand == prandex ? 0xff : 0x00);
 	acc = vbslq_u8(odd, acc_odd, acc_even);
 
 	vstore(prandex, tempa2);
-	vstore(prand, vbslq_u8(odd, tempb2, vbslq_u8(alias, tempa2, temp12)));
+	vstore(prand, vbslq_u8(odd, tempb2, temp12));
 #else
 	if (dividend & 1) {
 		const v128 temp12 = vload(prandex);
@@ -159,8 +168,10 @@ VH_INLINE void case3(v128 &acc, uint64_t selector, const StepConst &k, v128 *pra
 		acc = vxor(k.clprod[b], acc);  // CL(temp22): precomputed
 		vstore(prand, vxor(mhrs<Exact>(acc, temp12), temp12));
 	} else {
-		vstore(prand, vload(prandex));
+		// Load before store: an aliased slot keeps its old value.
+		const v128 tempb3 = vload(prandex);
 		vstore(prandex, tempa2);
+		vstore(prand, tempb3);
 		acc = vxor(k.pbuf[b], acc);
 	}
 #endif
@@ -172,17 +183,15 @@ VH_INLINE void case3(v128 &acc, uint64_t selector, const StepConst &k, v128 *pra
 // the compile-time key absorption the fixed-constant chains get, so each fused
 // pair still ends in one real EOR. Six pairs, six EORs, against the twelve a
 // translated build spends.
-template <bool Exact>
-VH_INLINE void case4(v128 &acc, uint64_t selector, const StepConst &k, v128 *prand,
-                     v128 *prandex)
+template <bool Exact, class P = v128 *>
+VH_INLINE void case4(v128 &acc, uint64_t selector, const StepConst &k, P prand, P prandex)
 {
 	const int b = base_of(selector);
-	const v128 *rc = prand;
 	v128 t1 = k.pbuf[b ^ 1];
 	v128 t2 = k.pbuf[b];
 
 	for (int g = 0; g < 3; ++g) {
-		const v128 *r = rc + 4 * g;
+		const v128 *r = prand + (uint32_t)(4 * g);
 		t1 = aes2_fused(t1, r[0], r[2]);
 		t2 = aes2_fused(t2, r[1], r[3]);
 		const v128 m1 = vzip1_32(t1, t2);
@@ -193,8 +202,10 @@ VH_INLINE void case4(v128 &acc, uint64_t selector, const StepConst &k, v128 *pra
 
 	const v128 tempa1 = vload(prand);
 	const v128 tempa2 = mhrs<Exact>(acc, tempa1);
-	vstore(prand, vload(prandex));
+	// Load before store, as in case 3: an aliased slot keeps its old value.
+	const v128 tempa4 = vload(prandex);
 	vstore(prandex, vxor(tempa1, tempa2));
+	vstore(prand, tempa4);
 }
 
 // Case 5, restructured. The original is a do-while of 1..8 iterations that
@@ -207,9 +218,8 @@ VH_INLINE void case4(v128 &acc, uint64_t selector, const StepConst &k, v128 *pra
 // whose contributions fold into acc with the same XOR set. Iteration j reads
 // key vector prand[j]; the AES iteration with ordinal a additionally reads
 // prand[j+1+4a .. j+4+4a], matching the original's rc/aesroundoffset walk.
-template <bool Exact>
-VH_INLINE void case5(v128 &acc, uint64_t selector, const StepConst &k, v128 *prand,
-                     v128 *prandex)
+template <bool Exact, class P = v128 *>
+VH_INLINE void case5(v128 &acc, uint64_t selector, const StepConst &k, P prand, P prandex)
 {
 	const int b = base_of(selector);
 	const uint64_t r0 = selector >> 61;  // iterations = r0 + 1, so 1..8
@@ -234,7 +244,7 @@ VH_INLINE void case5(v128 &acc, uint64_t selector, const StepConst &k, v128 *pra
 	for (uint64_t m = aesmask; m; m &= (m - 1)) {
 		const uint64_t j = (uint64_t)__builtin_ctzll(m);
 		const int parity = (int)((r0 ^ j) & 1);
-		const v128 *keys = prand + j + keyoff;
+		const v128 *keys = prand + (uint32_t)(j + keyoff);
 		const v128 onekey = aes2_fused(prand[j], keys[0], keys[2]);
 		const v128 temp2 = aes2_fused(k.pbuf[b ^ parity], keys[1], keys[3]);
 		fold = vxor(fold, vxor(vzip1_32(onekey, temp2), vzip2_32(onekey, temp2)));
@@ -259,9 +269,8 @@ VH_INLINE void case5(v128 &acc, uint64_t selector, const StepConst &k, v128 *pra
 // per-iteration branch disappear: mulhrs(acc, 0) is exactly 0 in both the
 // x86 and the SQRDMULH definition, so zeroing the unused operand makes the
 // two branches one straight-line expression.
-template <bool Exact>
-VH_INLINE void case6(v128 &acc, uint64_t selector, const StepConst &k, v128 *prand,
-                     v128 *prandex)
+template <bool Exact, class P = v128 *>
+VH_INLINE void case6(v128 &acc, uint64_t selector, const StepConst &k, P prand, P prandex)
 {
 	const int b = base_of(selector);
 	const uint64_t r0 = selector >> 61;  // iterations = r0 + 1, so 1..8
@@ -308,9 +317,8 @@ VH_INLINE void case6(v128 &acc, uint64_t selector, const StepConst &k, v128 *pra
 	vstore(prand, vxor(tempa3, acc));
 }
 
-template <bool Exact>
-VH_INLINE void case7(v128 &acc, uint64_t selector, const StepConst &k, v128 *prand,
-                     v128 *prandex)
+template <bool Exact, class P = v128 *>
+VH_INLINE void case7(v128 &acc, uint64_t selector, const StepConst &k, P prand, P prandex)
 {
 	const int b = base_of(selector);
 	const v128 temp1 = k.pbuf[b];
@@ -326,7 +334,42 @@ VH_INLINE void case7(v128 &acc, uint64_t selector, const StepConst &k, v128 *pra
 	vstore(prandex, vxor(mhrs<Exact>(acc, tempa3), tempa3));
 }
 
+// The 2.3 step constant, _mm_set_epi64x(-1, step + 1).
+VH_INLINE v128 v23_rcst(int step)
+{
+	return vreinterpretq_u8_u64(
+		vcombine_u64(vcreate_u64((uint64_t)(step + 1)), vcreate_u64(~(uint64_t)0)));
+}
+
+// The 2.3 mixing step, run after a body's two stores. `written` is the XOR of
+// the two key vectors as the step left them.
+VH_INLINE v128 v23_mix(v128 acc, uint64_t selector, const StepConst23 &k, v128 written, v128 rcst)
+{
+	const int b = base_of(selector);
+	const v128 clp = vclmul_self(vxor(k.mixp[b], written));
+	const v128 clq = vclmul_self(vxor3(k.mixq[b], clp, rcst));
+	return vxor(vxor(acc, rcst), vxor(clp, clq));
+}
+
 } // namespace detail
+
+// A key pointer that also keeps the last vector stored through it, so the
+// wave's 2.3 step can take the two written vectors from registers instead of
+// loading them back. Every body stores to prand and to prandex exactly once;
+// everything else it does with them passes straight through.
+struct Tracked {
+	v128 *p;
+	v128 *last;
+
+	inline __attribute__((always_inline)) v128 operator[](uint64_t j) const { return p[j]; }
+	inline __attribute__((always_inline)) v128 *operator+(uint32_t k) const { return p + k; }
+};
+VH_INLINE v128 vload(const Tracked &t) { return vload(t.p); }
+VH_INLINE void vstore(const Tracked &t, v128 x)
+{
+	vstore(t.p, x);
+	*t.last = x;
+}
 
 // Per-hash setup: the four pbuf_copy vectors and their carry-less squares.
 VH_INLINE void step_const_init(StepConst &k, const uint8_t buf[64])
@@ -339,6 +382,16 @@ VH_INLINE void step_const_init(StepConst &k, const uint8_t buf[64])
 	k.pbuf[3] = b3;
 	for (int i = 0; i < 4; ++i)
 		k.clprod[i] = vclmul_self(k.pbuf[i]);
+}
+
+VH_INLINE void step_const_init(StepConst23 &k, const uint8_t buf[64])
+{
+	step_const_init(static_cast<StepConst &>(k), buf);
+	const v128 all = vxor(vxor(k.pbuf[0], k.pbuf[1]), vxor(k.pbuf[2], k.pbuf[3]));
+	for (int i = 0; i < 4; ++i) {
+		k.mixp[i] = vxor(k.pbuf[i], k.pbuf[i ^ 3]);
+		k.mixq[i] = vxor(all, k.pbuf[i ^ 3]);
+	}
 }
 
 // Modulo reduction to 64 bits over the (64,4,3,1,0) polynomial.

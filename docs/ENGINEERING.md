@@ -6,7 +6,7 @@ covered in [`../README.md`](../README.md) and [`../INSTALL.md`](../INSTALL.md).
 
 ## Engine architecture
 
-The engine is a C++ implementation of VerusHash 2.2 using ARM
+The engine is a C++ implementation of VerusHash 2.2 and 2.3 using ARM
 crypto intrinsics directly. It does not route x86 intrinsics through
 `sse2neon`. The production miner links only project-owned code; upstream Verus
 and `sse2neon` sources are present solely for the independent cross-check.
@@ -17,7 +17,7 @@ The main components are:
 |---|---|
 | `include/vh22/arch.h` | NEON primitives and explicit instruction choices |
 | `include/vh22/haraka.h` | Fused Haraka-256/512 and keyed/truncated variants |
-| `include/vh22/clhash_bodies.h` | Eight CLHash step bodies |
+| `include/vh22/clhash_bodies.h` | Eight CLHash step bodies and the VerusHash 2.3 step |
 | `src/clhash_wave.cpp` | N-way interleaved, case-bucketed kernel |
 | `src/verushash.cpp` | Template setup, key expansion, and nonce driver |
 | `ref/` | Intrinsic-free reference implementation |
@@ -56,6 +56,43 @@ than 16; with bucketing, throughput continued to improve through 64 lanes.
   accumulator dependency chain.
 - The CL transform of the four copied preimage vectors is computed once per
   hash rather than in cases 1, 2, and 3.
+
+### VerusHash 2.3
+
+VerusHash 2.3 applies from solution version 9. It changes only the CLHash walk:
+each of the 32 steps ends with a mixing step. With `p, q, px, qx` the four
+buffer vectors in the step's order and `R` the step number plus one under an
+all-ones high half:
+
+```text
+clp  = CL(p ^ qx ^ key[prand] ^ key[prandex])    the two slots as the step left them
+clq  = CL(q ^ px ^ p ^ clp ^ R)
+acc ^= clp ^ clq ^ R
+```
+
+Key generation, the header chain, the final keyed Haraka512, and the nonce
+layout are unchanged.
+
+`build_template` reads the solution version from the preimage and selects the
+hash; a mining context takes it from the template on every job, so one context
+follows a chain across the activation. The stratum client needs no change.
+
+The step costs two carry-less multiplies per step. Three things keep the rest
+of it cheap:
+
+- `p ^ qx` and `q ^ px ^ p` depend only on the buffer and the step's base, so
+  both are computed once per hash for each of the four bases.
+- The wave passes the bodies a key pointer that remembers what was stored
+  through it. The 2.3 step takes the two written vectors from registers and
+  does not load them back.
+- The wave is compiled once per hash version, as two separate functions.
+  VerusHash 2.2 runs the same code as before.
+
+The same upstream change corrects a store order that affects VerusHash 2.2.
+Case 3's even side and case 4 now load `prandex`, store `prandex`, then store
+`prand`, so when both are the same vector it keeps its old value. That happens
+on one step in 512. The engine and its reference previously followed the older
+ccminer order and kept the new value.
 
 ## Protocol implementation
 
@@ -115,6 +152,12 @@ detected the difference.
 Recorded validation result: 70,255 differential checks and 2,800 upstream
 cross-checks with zero failures.
 
+With VerusHash 2.3, every gate covers both hash versions. The cross-check links
+the hash source of monkins1010/ccminer, branch `Verus2.3`, and the mock pool
+issues one job at solution version 7 and one at version 9. Recorded result:
+97,049 differential checks and 20,301 upstream cross-checks with zero failures.
+Both counts include several hundred steps whose two key slots coincide.
+
 ## Performance
 
 ### Sustained comparison
@@ -130,6 +173,28 @@ clang 21, and `-O3 -mcpu=native`. The comparison used the tuned production
 
 At ten threads, power and memory bandwidth become limiting, so the full-machine
 gain is smaller than the single-thread engine gain.
+
+### VerusHash 2.3
+
+Measured on an M2 Max with eight performance and four efficiency cores,
+macOS 27.2, Apple clang 21.0.0, and `-O3 -mcpu=native`. Three-second
+`vh22-bench` runs, interleaved and two seconds apart; medians of five runs on
+one thread and three on twelve. "Before" is the 1.1.2 engine.
+
+| Threads | Lanes | 2.2 before | 2.2 | 2.3 | 2.3 against 2.2 |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 64 | 3.59 MH/s | 3.58 MH/s | 3.15 MH/s | 88% |
+| 12 | 64 | 31.03 MH/s | 30.91 MH/s | 27.49 MH/s | 89% |
+| 12 | 32 | 30.21 MH/s | 29.84 MH/s | 26.74 MH/s | 90% |
+
+VerusHash 2.2 is level with the earlier engine on one thread, at 64 and at 32
+lanes. At twelve threads and 32 lanes it measured 0.6% to 1.2% lower in every
+one of seven interleaved pairs; the cause was not found. At 64 lanes, the
+miner's default, the twelve-thread difference was within the spread between
+runs.
+
+VerusHash 2.3 was not measured on the M5 used for the figures above, and lane
+counts were not retuned for it.
 
 ### Peak protocol
 

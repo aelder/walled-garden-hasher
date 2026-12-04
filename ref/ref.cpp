@@ -276,7 +276,8 @@ static inline u128 CL(u128 v) { return clmul_lo_hi(v, v); }
 // serial form. Cases 5 and 6 in particular are kept exactly as written --
 // the optimised engine restructures both, and this is what proves the
 // restructuring bit-exact.
-static void step(u128 *key, const u128 *pbuf_copy, u128 &acc, uint32_t *touched, int i)
+static void step(u128 *key, const u128 *pbuf_copy, u128 &acc, uint32_t *touched, int i,
+                 bool v2_3)
 {
 	const uint64_t selector = low64(acc);
 	g_trace_selector[i] = selector;
@@ -361,8 +362,11 @@ static void step(u128 *key, const u128 *pbuf_copy, u128 &acc, uint32_t *touched,
 			acc = vxor(CL(temp22), acc);
 			*prand = vxor(mulhrs(acc, temp12), temp12);
 		} else {
-			*prand = *prandex;
+			// Load before store: when prand and prandex are the same slot
+			// it keeps its old value, as in the VerusCoin reference.
+			const u128 tempb3 = *prandex;
 			*prandex = tempa2;
+			*prand = tempb3;
 			acc = vxor(*pbuf, acc);
 		}
 		break;
@@ -390,8 +394,10 @@ static void step(u128 *key, const u128 *pbuf_copy, u128 &acc, uint32_t *touched,
 
 		const u128 tempa1 = *prand;
 		const u128 tempa2 = mulhrs(acc, tempa1);
-		*prand = *prandex;
+		// Load before store, as in case 3: an aliased slot keeps its value.
+		const u128 tempa4 = *prandex;
 		*prandex = vxor(tempa1, tempa2);
+		*prand = tempa4;
 		break;
 	}
 	case 5: {
@@ -468,6 +474,24 @@ static void step(u128 *key, const u128 *pbuf_copy, u128 &acc, uint32_t *touched,
 		break;
 	}
 	}
+
+	if (v2_3) {
+		// VerusHash 2.3: every step ends with two more carry-less products
+		// over all four buffer vectors, keyed by the two key vectors the step
+		// just wrote and a per-step constant (_mm_set_epi64x(-1, i + 1)).
+		const u128 p = pbuf_copy[base];
+		const u128 q = pbuf_copy[base ^ 1];
+		const u128 px = pbuf_copy[base ^ 2];
+		const u128 qx = pbuf_copy[base ^ 3];
+		u128 rcst;
+		set64(rcst, 0, (uint64_t)(i + 1));
+		set64(rcst, 1, ~(uint64_t)0);
+
+		const u128 clp = CL(vxor(vxor(p, qx), vxor(*prand, *prandex)));
+		const u128 p2 = vxor(vxor(p, clp), rcst);
+		const u128 clq = CL(vxor(vxor(q, px), p2));
+		acc = vxor(acc, vxor(vxor(clp, clq), rcst));
+	}
 }
 
 // Modulo reduction to 64 bits over the (64,4,3,1,0) polynomial.
@@ -507,7 +531,7 @@ static uint64_t precomp_reduction64(u128 A)
 	return low64(vxor(Q3, Q4));
 }
 
-uint64_t clhash(u128 *key, const uint8_t buf[64], uint32_t touched[STEPS])
+uint64_t clhash(u128 *key, const uint8_t buf[64], uint32_t touched[STEPS], bool v2_3)
 {
 	const u128 b0 = load16(buf), b1 = load16(buf + 16);
 	const u128 b2 = load16(buf + 32), b3 = load16(buf + 48);
@@ -515,7 +539,7 @@ uint64_t clhash(u128 *key, const uint8_t buf[64], uint32_t touched[STEPS])
 
 	u128 acc = key[MUTABLE_VECS + 1];  // keyMask + 2 == 513
 	for (int i = 0; i < (int)STEPS; ++i)
-		step(key, pbuf_copy, acc, touched, i);
+		step(key, pbuf_copy, acc, touched, i, v2_3);
 
 	// lazyLengthHash(1024, 64) = clmul(x^6, x^10) = x^16 = 0x10000.
 	u128 lh = {};
@@ -553,7 +577,7 @@ void hash_half(uint8_t out[64], const uint8_t *data, size_t len)
 }
 
 void hash_nonce(uint8_t out[32], const uint8_t half[64], const u128 *pristine_key,
-                uint32_t nonce)
+                uint32_t nonce, bool v2_3)
 {
 	u128 key[KEY_VECS];
 	memcpy(key, pristine_key, KEY_BYTES);
@@ -569,7 +593,7 @@ void hash_nonce(uint8_t out[32], const uint8_t half[64], const u128 *pristine_ke
 	memcpy(buf + 43, &nonce, 4);
 
 	uint32_t touched[STEPS];
-	const uint64_t intermediate = clhash(key, buf, touched);
+	const uint64_t intermediate = clhash(key, buf, touched, v2_3);
 
 	// Refill the tail from the 64-bit intermediate, rotated one byte left.
 	uint8_t im[8];
