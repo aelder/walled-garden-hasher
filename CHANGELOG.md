@@ -3,7 +3,7 @@
 Notable user-visible changes are recorded here. The project follows semantic
 versioning for release tags.
 
-## Unreleased
+## 1.2.0 — 2026-12-04
 
 ### Added
 
