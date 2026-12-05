@@ -2,12 +2,13 @@
 #pragma once
 
 #include "vh22/clhash_bodies.h"
+#include "vh22/overlay.h"
 
 namespace vh22 {
 
 enum : int {
 	kSteps = 32,
-	kMaxLanes = 64,
+	kMaxLanes = 128,
 };
 enum : size_t {
 	kKeyBytes = 8832,     // 8 KB mutable + 40 round-constant vectors
@@ -16,16 +17,13 @@ enum : size_t {
 };
 
 // One stream, 32 steps, straightforward dispatch. Used for verification and as
-// the benchmark's latency-bound baseline. `v2_3` adds VerusHash 2.3's step.
+// the benchmark's latency-bound baseline.
 template <bool Exact>
 uint64_t clhash_scalar(v128 *key, const uint8_t buf[64], uint32_t touched[kSteps],
                        bool v2_3 = false)
 {
 	StepConst23 k;
-	if (v2_3)
-		step_const_init(k, buf);
-	else
-		step_const_init(static_cast<StepConst &>(k), buf);
+	step_const_init(k, buf);
 	v128 acc = vload(key + kMutableVecs + 1);  // keyMask + 2
 
 	for (int i = 0; i < kSteps; ++i) {
@@ -49,12 +47,8 @@ uint64_t clhash_scalar(v128 *key, const uint8_t buf[64], uint32_t touched[kSteps
 		case 6: detail::case6<Exact>(acc, selector, k, prand, prandex); break;
 		default: detail::case7<Exact>(acc, selector, k, prand, prandex); break;
 		}
-
-		// Reading the slots back gets the aliased case right for free: both
-		// loads then see the last store.
 		if (v2_3)
-			acc = detail::v23_mix(acc, selector, k, vxor(vload(prand), vload(prandex)),
-			                      detail::v23_rcst(i));
+			acc = detail::v23_mix(acc, selector, k, prand, prandex, detail::v23_rcst(i));
 	}
 
 	// §9: lazyLengthHash(1024, 64) = clmul(x^6, x^10) = x^16. A literal.
@@ -65,6 +59,14 @@ uint64_t clhash_scalar(v128 *key, const uint8_t buf[64], uint32_t touched[kSteps
 // case-bucketed order (§7c). Bodies use the bare-SQRDMULH arithmetic.
 void clhash_wave(v128 *const *keys, const uint8_t *const *bufs, uint32_t *const *touched,
                  uint64_t *out, int nlanes, bool v2_3 = false);
+
+// The same walk over one shared pristine key, each lane reading through its
+// slot map and logging its writes (vh22/overlay.h). Maps must be clean on
+// entry; afterwards they describe each lane's mutated key until cleared with
+// overlay_clear. Requires static bucketed dispatch.
+void clhash_wave_overlay(const v128 *pristine, v128 *const *logs, MapEntry *const *maps,
+                         const uint8_t *const *bufs, uint32_t *const *touched, uint64_t *out,
+                         int nlanes, bool v2_3 = false);
 
 // Restore the <= 64 slots a walk dirtied from the shared pristine copy (§6).
 // Cheaper than rebuilding, and cheaper than double-buffering the key.

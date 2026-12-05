@@ -92,7 +92,9 @@ int main(int argc, char **argv)
 	if (expect_v2_3 >= 0)
 		check(tpl.v2_3 == (expect_v2_3 == 1), "hash version is the one expected");
 
-	Hasher h(64);
+	// The job's hash version also picks the wave form under test: the
+	// shared-key overlay for one run, per-lane key copies for the other.
+	Hasher h(tpl.v2_3 ? 96 : 64);
 	check(h.valid(), "hasher allocated");
 	h.reset(tpl);
 	check(h.v2_3() == tpl.v2_3, "mining context uses the job's hash version");
@@ -101,7 +103,7 @@ int main(int argc, char **argv)
 	uint32_t found_nonce = 0;
 	// The mock's target passes one hash in 2^20; this many nonces cannot miss.
 	for (uint32_t base = 0; base < (1u << 26) && !found; base += (uint32_t)h.lanes()) {
-		const uint64_t hit = h.run_wave(base, job.target[7]);
+		const HitMask hit = h.run_wave(base, job.target[7]);
 		if (!hit)
 			continue;
 		for (int l = 0; l < h.lanes(); ++l) {

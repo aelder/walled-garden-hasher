@@ -49,9 +49,10 @@ The hashing engine uses ARM crypto intrinsics directly instead of translating
 x86 intrinsics through `sse2neon`. On an M5 MacBook Air it measured 4.97 MH/s
 on one thread and 29.28 MH/s sustained on ten threads. See
 [`docs/ENGINEERING.md`](docs/ENGINEERING.md) for the benchmark conditions,
-architecture, and correctness notes. Those figures are VerusHash 2.2.
-VerusHash 2.3 does more work per hash and measured about 11% slower on an
-M2 Max.
+architecture, and correctness notes. Those figures are VerusHash 2.2 on an
+earlier engine. VerusHash 2.3 does more work per hash; on an M2 Max the current
+engine measured 3.76 MH/s on one thread and 32.0 MH/s on twelve with 2.3,
+against 4.18 and 34.4 MH/s with 2.2.
 
 ## Requirements
 
@@ -146,7 +147,7 @@ release is packaged.
 
 | Path | Contents |
 |---|---|
-| `include/vh22/` | ARM primitives, Haraka, and CLHash step bodies |
+| `include/vh22/` | ARM primitives, Haraka, CLHash step bodies, and the shared-key overlay |
 | `src/` | Native hashing engine |
 | `net/` | PBaaS stratum client and JSON parser |
 | `ui/` | Terminal interface and ticker copy |

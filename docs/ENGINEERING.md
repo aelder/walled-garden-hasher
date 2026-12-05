@@ -18,6 +18,7 @@ The main components are:
 | `include/vh22/arch.h` | NEON primitives and explicit instruction choices |
 | `include/vh22/haraka.h` | Fused Haraka-256/512 and keyed/truncated variants |
 | `include/vh22/clhash_bodies.h` | Eight CLHash step bodies and the VerusHash 2.3 step |
+| `include/vh22/overlay.h` | Shared pristine key with per-lane slot maps and write logs |
 | `src/clhash_wave.cpp` | N-way interleaved, case-bucketed kernel |
 | `src/verushash.cpp` | Template setup, key expansion, and nonce driver |
 | `ref/` | Intrinsic-free reference implementation |
@@ -32,6 +33,38 @@ control predictable while retaining enough independent work to cover latency.
 Against an identity-order control, case-bucketed dispatch measured 45% faster
 at 16 lanes and 69% faster at 64 lanes. Without bucketing, 64 lanes were slower
 than 16; with bucketing, throughput continued to improve through 64 lanes.
+
+The wave now runs up to 128 lanes and dispatches statically: each step visits
+every bucket directly, with no switch and no record of which buckets are
+occupied; an empty bucket takes zero iterations. The two cases with
+data-dependent loops are divided further so that their loop branches predict:
+
+- Case 5 runs a number of AES iterations set by the data. Its body does a
+  fixed four, masking off the ones a lane does not need, and a lane that needs
+  more finishes in a rarely taken loop. On key copies, lanes are also bucketed
+  by that count.
+- Case 6's inner loop runs one to eight times. Lanes are bucketed by that trip
+  count, so each bucket runs a loop of known length.
+
+These are build-time choices, set by `ENGINE_DEFS` in the `Makefile`. Every
+combination computes the same hashes, and `make ENGINE_DEFS=` builds the plain
+bucketed wave.
+
+### Key storage
+
+A hash mutates up to 64 of the key's 552 vectors, and the key must be pristine
+again for the next nonce. The engine has two ways to arrange that and picks by
+lane count:
+
+- **Key copies**, above 64 lanes. Each lane owns an 8.8 KB copy of the key,
+  mutates it in place, and restores the touched slots afterwards.
+- **Shared-key overlay**, at 64 lanes and below. Every lane reads one pristine
+  key through a per-lane slot map and writes to a small per-lane log. A lane
+  costs 2.2 KB instead of 8.8 KB, and cleaning up after a hash rewrites at most
+  64 map entries. Each key read costs two loads instead of one.
+
+The final keyed Haraka is computed for two lanes side by side, as independent
+AES chains the core can overlap.
 
 ### Instruction selection
 
@@ -156,6 +189,13 @@ With VerusHash 2.3, every gate covers both hash versions. The cross-check links
 the hash source of monkins1010/ccminer, branch `Verus2.3`, and the mock pool
 issues one job at solution version 7 and one at version 9. Recorded result:
 97,049 differential checks and 20,301 upstream cross-checks with zero failures.
+
+With the 128-lane engine, the differential test also covers the overlay wave
+directly, lane counts either side of the 64- and 128-lane hit-mask boundaries,
+nonces across the 32-bit wrap, scattered nonce lists against a target that
+rejects about half of them, and repeated waves on one context. The cross-check
+and the mock-pool test each run both key arrangements. Recorded result: 154,886
+differential checks and 22,989 upstream cross-checks with zero failures.
 Both counts include several hundred steps whose two key slots coincide.
 
 ## Performance
@@ -195,6 +235,45 @@ runs.
 
 VerusHash 2.3 was not measured on the M5 used for the figures above, and lane
 counts were not retuned for it.
+
+### 128-lane engine
+
+Same M2 Max, macOS 27.2, Apple clang 21.0.0, `-O3 -mcpu=native` plus the
+`ENGINE_DEFS` in the `Makefile`. Three-second `vh22-bench` runs, stride pad 64,
+one benchmark at a time, interleaved in the order of the columns with ten
+seconds between runs on one and eight threads and eight seconds on twelve;
+medians of three. "1.2.0" is that release's engine at 64 lanes, its default;
+"now" is this engine at 96 lanes, its default.
+
+| Threads | 2.2 in 1.2.0 | 2.2 now | 2.3 in 1.2.0 | 2.3 now | 2.3 now against 2.2 in 1.2.0 |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 3.41 MH/s | 4.18 MH/s | 3.06 MH/s | 3.76 MH/s | +10% |
+| 8 | 26.22 MH/s | 30.19 MH/s | 23.46 MH/s | 28.79 MH/s | +10% |
+| 12 | 30.95 MH/s | 34.36 MH/s | 27.53 MH/s | 32.03 MH/s | +3% |
+
+VerusHash 2.3 on this engine is faster than VerusHash 2.2 was on the last one
+at every thread count measured. It is still slower than 2.2 on the same
+engine, by 10% on one thread and 7% on twelve: the extra work in the 2.3 step
+is part of the algorithm.
+
+The absolute figures for 1.2.0 differ from the table above because the two
+sets were taken in different sessions; compare within a table.
+
+Lane counts on VerusHash 2.3, same machine and build, three-second runs eight
+to ten seconds apart, medians of two or three:
+
+| Threads | 48 | 64 | 80 | 96 | 128 |
+|---:|---:|---:|---:|---:|---:|
+| 1 | — | — | 3.71 | 3.77 | 3.78 MH/s |
+| 8 | — | — | 28.62 | 28.82 | 28.70 MH/s |
+| 12 | 31.91 | 31.28 | 32.32 | 32.37 | 30.81 MH/s |
+
+96 lanes is the best or level with the best at each thread count, and is the
+miner's default. The 48- and 64-lane columns run on the shared-key overlay,
+the others on key copies. The 64-lane figure used stride pad 0.
+
+None of this was measured on an M5 or any machine other than the M2 Max, and
+the build choices were tuned on Apple performance cores.
 
 ### Peak protocol
 

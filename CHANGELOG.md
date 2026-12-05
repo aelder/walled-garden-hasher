@@ -3,6 +3,18 @@
 Notable user-visible changes are recorded here. The project follows semantic
 versioning for release tags.
 
+## Unreleased
+
+### Changed
+
+- Faster hashing engine. On an M2 Max, VerusHash 2.3 now runs faster than
+  VerusHash 2.2 did in 1.2.0: 3.76 against 3.41 MH/s on one thread and 32.0
+  against 30.9 MH/s on twelve. VerusHash 2.2 itself gains 11% to 23%. See
+  [`docs/ENGINEERING.md`](docs/ENGINEERING.md) for the conditions.
+- The miner defaults to 96 lanes, up from 64, and the lane control steps
+  through 8, 16, 32, 48, 64, 96 and 128.
+- `vh22-bench` defaults to 96 lanes and its lane sweep runs to 128.
+
 ## 1.2.0 — 2026-12-04
 
 ### Added

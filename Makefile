@@ -9,6 +9,15 @@ MCPU     ?= native
 OPT      ?= -O3
 CXXFLAGS ?= $(OPT) -mcpu=$(MCPU) -std=c++17 -Wall -Wextra -Wno-unused-parameter \
             -fno-stack-protector -fomit-frame-pointer
+# Engine tuning, measured on Apple P-cores (docs/ENGINEERING.md): static
+# per-case dispatch, case 5 in four slots, case 6 split by trip count, paired
+# finalisation, and the shared-key overlay at 64 lanes and below. Every
+# combination computes the same hashes; `make ENGINE_DEFS=` builds the plain
+# bucketed wave.
+ENGINE_DEFS ?= -DVH22_STATIC_DISPATCH=1 -DM5_WIDE_COUNTS=1 -DVH22_CASE5_SLOTS=4 \
+               -DVH22_CASE6_SPLIT=1 -DVH22_CASE5_SPLIT=1 -DVH22_FINAL_PAIRS=1 \
+               -DVH22_OVERLAY=2
+CXXFLAGS += $(ENGINE_DEFS)
 INCLUDES  = -Iinclude -Iref -Inet
 DEPFLAGS  = -MMD -MP
 LDFLAGS  ?=

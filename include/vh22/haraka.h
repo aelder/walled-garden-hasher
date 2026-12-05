@@ -71,7 +71,8 @@ VH_INLINE void haraka512_mix4(v128 &s0, v128 &s1, v128 &s2, v128 &s3)
 	s1 = vzip1_32(b, tmp);
 }
 
-VH_INLINE void haraka512_keyed(uint8_t out[32], const uint8_t in[64], const v128 *rc)
+template <class P>
+VH_INLINE void haraka512_keyed(uint8_t out[32], const uint8_t in[64], P rc)
 {
 	v128 s0 = vload(in), s1 = vload(in + 16), s2 = vload(in + 32), s3 = vload(in + 48);
 
@@ -83,7 +84,7 @@ VH_INLINE void haraka512_keyed(uint8_t out[32], const uint8_t in[64], const v128
 	const v128 ff1 = vzip1_64(s2, s3);
 
 	for (int g = 0; g < 5; ++g) {
-		const v128 *k = rc + 8 * g;
+		const auto k = rc + 8 * g;
 		s0 = aes2_fused(s0, k[0], k[4]);
 		s1 = aes2_fused(s1, k[1], k[5]);
 		s2 = aes2_fused(s2, k[2], k[6]);
@@ -100,12 +101,13 @@ VH_INLINE void haraka512_keyed(uint8_t out[32], const uint8_t in[64], const v128
 // final MIX4, out[28:32] is s3'[4:8] = s2[8:12] taken before that MIX4. So the
 // last group needs one lane instead of four, and the last MIX4 collapses to
 // three ZIPs. 34 AES rounds instead of 40, and no truncation or store at all.
-VH_INLINE uint32_t haraka512_keyed_highword(const uint8_t in[64], const v128 *rc)
+template <class P>
+VH_INLINE uint32_t haraka512_keyed_highword(const uint8_t in[64], P rc)
 {
 	v128 s0 = vload(in), s1 = vload(in + 16), s2 = vload(in + 32), s3 = vload(in + 48);
 
 	for (int g = 0; g < 4; ++g) {
-		const v128 *k = rc + 8 * g;
+		const auto k = rc + 8 * g;
 		s0 = aes2_fused(s0, k[0], k[4]);
 		s1 = aes2_fused(s1, k[1], k[5]);
 		s2 = aes2_fused(s2, k[2], k[6]);

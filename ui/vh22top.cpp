@@ -246,7 +246,7 @@ private:
 				nonce = 0;
 			}
 
-			const uint64_t hit = h.run_wave(nonce, high);
+			const HitMask hit = h.run_wave(nonce, high);
 			if (hit) {
 				for (int l = 0; l < n; ++l) {
 					if (!((hit >> l) & 1))
@@ -722,7 +722,7 @@ static const HelpKey kHelpForm[] = {
 // Four words the dashboard puts on screen without explaining.
 static const HelpKey kHelpTerms[] = {
 	{"threads", "workers; every core by default"},
-	{"lanes", "nonces per pass, 64 unless memory is tight"},
+	{"lanes", "nonces per pass, 96 unless memory is tight"},
 	{"verified", "pool answered, set a target, sent work"},
 	{"freeze", "graphs hold, shares and hashrate carry on"},
 };
@@ -853,7 +853,7 @@ struct App {
 	Screen screen = Screen::Dashboard;
 	int focus = F_THREADS;
 	int threads = 0;
-	int lanes = 64;
+	int lanes = 96;
 
 	std::vector<double> hist;
 	double rate = 0, peak = 0, avg_acc = 0;
@@ -2175,10 +2175,17 @@ struct App {
 			if (engine.active())
 				engine.start(threads, lanes);
 		} else if (focus == F_LANES) {
-			int l = lanes;
-			l = dir > 0 ? l * 2 : l / 2;
-			if (l < 8) l = 8;
-			if (l > 64) l = 64;
+			// The steps worth having: 64 and below run on the shared-key
+			// overlay, 96 and 128 on per-lane key copies.
+			static const int kLaneSteps[] = {8, 16, 32, 48, 64, 96, 128};
+			const int nsteps = (int)(sizeof(kLaneSteps) / sizeof(kLaneSteps[0]));
+			int at = 0;
+			while (at + 1 < nsteps && kLaneSteps[at] < lanes)
+				++at;
+			at += dir > 0 ? 1 : -1;
+			if (at < 0) at = 0;
+			if (at >= nsteps) at = nsteps - 1;
+			const int l = kLaneSteps[at];
 			if (l != lanes) {
 				lanes = l;
 				if (engine.active())

@@ -1,13 +1,20 @@
 // VerusHash 2.2 and 2.3 — the whole thing, nonce in, 256-bit digest out.
+//
+// 2.3 (solution version >= 9, monkins1010/ccminer branch Verus2.3) differs
+// from 2.2 only inside the CLHash walk; see StepConst23 in clhash_bodies.h.
 #pragma once
 
 #include "vh22/clhash.h"
 #include "vh22/haraka.h"
+#include "vh22/overlay.h"
 
 #include <stddef.h>
 #include <stdint.h>
 
 namespace vh22 {
+
+// Preserve one hit bit per lane for the extended CPU wave.
+using HitMask = __uint128_t;
 
 // Everything that does not depend on the nonce. Built once per block template;
 // the 276 chained Haraka256 calls behind `key` are ~8300 serial cycles and must
@@ -50,7 +57,23 @@ void set_nonce_space(Template &t, const uint8_t *space, size_t len);
 // first.
 bool hash_meets_target(const uint32_t hash[8], const uint32_t target[8]);
 
-// A mining context. Owns `lanes` mutable key copies plus one pristine copy.
+// Wave key representation (vh22/overlay.h):
+//   VH22_OVERLAY=0  every lane mutates and restores its own key copy.
+//   VH22_OVERLAY=1  every wave reads one shared pristine key through per-lane
+//                   slot maps and write logs.
+//   VH22_OVERLAY=2  overlay when lanes <= VH22_OVERLAY_AUTO_LANES, else copies:
+//                   the overlay wins where few lanes fit L1 and the L2 is
+//                   shared by busy cores; copies win for one worker at 128.
+// run_one and hash_exact always use full key copies.
+#ifndef VH22_OVERLAY
+#define VH22_OVERLAY 0
+#endif
+#ifndef VH22_OVERLAY_AUTO_LANES
+#define VH22_OVERLAY_AUTO_LANES 64
+#endif
+
+// A mining context. Owns `lanes` mutable key copies plus one pristine copy
+// (with VH22_OVERLAY, one key copy for run_one plus per-lane maps and logs).
 class Hasher {
 public:
 	// stride_pad shifts consecutive lane keys apart by extra bytes (§8).
@@ -71,6 +94,8 @@ public:
 
 	bool valid() const { return storage_ != nullptr; }
 	int lanes() const { return lanes_; }
+	// True when this context's waves use the shared-key overlay.
+	bool overlay() const { return overlay_; }
 	// True when the loaded template hashes with VerusHash 2.3.
 	bool v2_3() const { return v2_3_; }
 
@@ -78,10 +103,10 @@ public:
 
 	// Evaluate `lanes()` consecutive nonces from `base`. Returns a bitmask of
 	// lanes whose pre-filter word passed; hash_of(lane) then holds the digest.
-	uint64_t run_wave(uint32_t base, uint32_t high_target);
+	HitMask run_wave(uint32_t base, uint32_t high_target);
 	// Same, for an arbitrary list of `lanes()` nonces. Nonce selection is what
 	// a sieve does, so it must not have to be contiguous.
-	uint64_t run_wave_list(const uint32_t *nonces, uint32_t high_target);
+	HitMask run_wave_list(const uint32_t *nonces, uint32_t high_target);
 	// Single stream, same semantics, one nonce.
 	bool run_one(uint32_t nonce, uint32_t high_target);
 
@@ -94,13 +119,31 @@ public:
 
 private:
 	void prepare(int lane, uint32_t nonce);
-	bool finalize(int lane, uint32_t high_target);
+	template <class P>
+	bool finalize_with(int lane, uint32_t high_target, P key);
+	template <class P>
+	uint32_t final_highword(int lane, P rc);
+	template <class KeyFn, class RestoreFn>
+	HitMask finish_wave(uint32_t high_target, KeyFn key, RestoreFn restore);
+	HitMask finish(uint32_t high_target);
 
 	int lanes_;
+#if VH22_OVERLAY
+	bool overlay_ = false;
+#else
+	static constexpr bool overlay_ = false;
+#endif
 	size_t stride_vecs_;
 	uint8_t *storage_ = nullptr;
 	v128 *keys_[kMaxLanes];
+	const uint8_t *bufptrs_[kMaxLanes];
+	uint32_t *touchptrs_[kMaxLanes];
 	v128 *pristine_ = nullptr;
+#if VH22_OVERLAY
+	v128 *logs_[kMaxLanes];
+	MapEntry *maps_[kMaxLanes];
+	uint32_t clean_base_[kMaxLanes];
+#endif
 	v128 *scratch_ = nullptr;
 	alignas(64) uint8_t bufs_[kMaxLanes][64];
 	alignas(64) uint32_t touched_[kMaxLanes][kSteps];
