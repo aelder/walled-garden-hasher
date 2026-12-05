@@ -2589,7 +2589,7 @@ struct App {
 };
 
 // Bumped by hand, and the release tag is expected to match it.
-static const char *kVersion = "1.2.0";
+static const char *kVersion = "1.3.0";
 
 static void usage(FILE *f)
 {
