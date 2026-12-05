@@ -51,8 +51,8 @@ on one thread and 29.28 MH/s sustained on ten threads. See
 [`docs/ENGINEERING.md`](docs/ENGINEERING.md) for the benchmark conditions,
 architecture, and correctness notes. Those figures are VerusHash 2.2 on an
 earlier engine. VerusHash 2.3 does more work per hash; on an M2 Max the current
-engine measured 3.76 MH/s on one thread and 32.0 MH/s on twelve with 2.3,
-against 4.18 and 34.4 MH/s with 2.2.
+engine measured 3.94 MH/s on one thread and 34.3 MH/s on twelve with 2.3,
+against 4.33 and 37.9 MH/s with 2.2.
 
 ## Requirements
 
