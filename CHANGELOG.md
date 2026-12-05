@@ -3,6 +3,16 @@
 Notable user-visible changes are recorded here. The project follows semantic
 versioning for release tags.
 
+## Unreleased
+
+### Changed
+
+- Faster again with every core busy. On an M2 Max at twelve threads,
+  VerusHash 2.3 goes from 33.0 to 34.3 MH/s and VerusHash 2.2 from 34.8 to
+  37.9 MH/s. See [`docs/ENGINEERING.md`](docs/ENGINEERING.md).
+- The miner and `vh22-bench` default to 48 lanes, down from 96. With a few
+  threads, 96 lanes is slightly faster.
+
 ## 1.3.0 — 2026-12-04
 
 ### Changed

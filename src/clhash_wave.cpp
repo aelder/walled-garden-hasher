@@ -173,11 +173,55 @@ struct WaveState {
 #define VH22_WAVE_BUCKET 1
 #endif
 
+// Sort lanes into their next buckets in a pass of its own after each step,
+// instead of from the tail of each lane's step.
+//
+// The insertion is a store whose address depends on the accumulator the step
+// has just produced, the last value on the lane's dependency chain. Inside the
+// step loop that store sits unresolved for tens of cycles while later lanes'
+// loads issue, and the core must either hold those loads back or guess that
+// they do not alias. In a separate pass every accumulator has been stored
+// already, the addresses resolve at once, and the step loop is left with
+// stores whose addresses come from the selector it loaded first.
+//
+// Measured on an M2 Max, VerusHash 2.3, 3 s runs interleaved with the
+// in-loop insertion: one thread at 96 lanes on key copies +3% in five of five
+// pairs; twelve threads at 48 lanes on the overlay 33.3-33.7 MH/s against
+// 32.0-32.7 for the previous default (96 lanes, key copies). It is slower
+// with key copies when every core is busy (eight threads, 96 lanes: -4.6%),
+// so the lane count that goes with it is 48. Requires static dispatch.
+#ifndef VH22_SORT_PASS
+#define VH22_SORT_PASS 0
+#endif
+#if VH22_SORT_PASS && !(VH22_WAVE_BUCKET && VH22_STATIC_DISPATCH)
+#error "VH22_SORT_PASS requires static bucketed dispatch"
+#endif
+
+#if VH22_SORT_PASS && VH22_CASE6_SPLIT
+// bucket = lut[case | trips << 3]: one byte load in place of two compares and
+// two selects.
+template <bool Split5>
+struct BucketLut {
+	uint8_t v[64];
+	constexpr BucketLut() : v{}
+	{
+		for (int i = 0; i < 64; ++i) {
+			const int cs = i & 7, r0 = i >> 3;
+			v[i] = (uint8_t)(cs == 6 ? 8 + r0 : (Split5 && cs == 5) ? 16 + r0 : cs);
+		}
+	}
+};
+template <bool Split5>
+alignas(64) inline constexpr BucketLut<Split5> kBucketLut{};
+#endif
+
 template <bool Split5>
 VH_INLINE uint32_t bucket_of(uint64_t sel)
 {
 	const uint32_t cs = (uint32_t)((sel >> 2) & 7);
-#if VH22_CASE6_SPLIT
+#if VH22_SORT_PASS && VH22_CASE6_SPLIT
+	return kBucketLut<Split5>.v[cs | ((uint32_t)(sel >> 61) << 3)];
+#elif VH22_CASE6_SPLIT
 	const uint32_t r0 = (uint32_t)(sel >> 61);
 	if constexpr (Split5)
 		return cs == 6 ? 8 + r0 : cs == 5 ? 16 + r0 : cs;
@@ -199,7 +243,12 @@ VH_INLINE void lane_tail(WaveState<Pol, V23> &w, typename Pol::Ctx &c, v128 acc,
 	c.acc = acc;
 	const uint64_t nsel = vlow64(acc);
 
-#if VH22_WAVE_BUCKET
+#if VH22_SORT_PASS
+	// Placed by the sort pass once the step is over.
+	(void)nsel;
+	(void)nxt;
+	(void)lane;
+#elif VH22_WAVE_BUCKET
 	const uint32_t nb = bucket_of<Pol::kSplit5>(nsel);
 	w.buckets[nxt][nb][w.bucklen[nxt][nb]++] = lane;
 #if !VH22_STATIC_DISPATCH
@@ -386,6 +435,14 @@ VH_INLINE void wave_impl(Init init, const uint8_t *const *bufs, uint64_t *out, i
 #if VH22_WAVE_BUCKET
 #if VH22_STATIC_DISPATCH
 		run_static<false, Pol>(w, par, step, nxt);
+#if VH22_SORT_PASS
+		for (int l = 0; l < n; ++l) {
+			uint64_t sel;
+			__asm__("ldr %0, %1" : "=r"(sel) : "m"(ctx[l].acc));
+			const uint32_t nb = bucket_of<Pol::kSplit5>(sel);
+			buckets[nxt][nb][bucklen[nxt][nb]++] = (uint8_t)l;
+		}
+#endif
 #else
 		// One hoisted dispatch per distinct case; empty buckets are skipped
 		// by a ctz walk. This avoids visiting empty groups at small lane counts.

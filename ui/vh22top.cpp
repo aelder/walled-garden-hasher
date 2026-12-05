@@ -722,7 +722,7 @@ static const HelpKey kHelpForm[] = {
 // Four words the dashboard puts on screen without explaining.
 static const HelpKey kHelpTerms[] = {
 	{"threads", "workers; every core by default"},
-	{"lanes", "nonces per pass, 96 unless memory is tight"},
+	{"lanes", "nonces per pass, 48 unless memory is tight"},
 	{"verified", "pool answered, set a target, sent work"},
 	{"freeze", "graphs hold, shares and hashrate carry on"},
 };
@@ -853,7 +853,7 @@ struct App {
 	Screen screen = Screen::Dashboard;
 	int focus = F_THREADS;
 	int threads = 0;
-	int lanes = 96;
+	int lanes = 48;
 
 	std::vector<double> hist;
 	double rate = 0, peak = 0, avg_acc = 0;

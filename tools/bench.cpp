@@ -348,7 +348,7 @@ int main(int argc, char **argv)
 	}
 
 	if (lanes < 0)
-		lanes = 96;
+		lanes = 48;
 
 	if (peak) {
 		printf("peak run: %d lanes, %d threads, pad %zu, %.1fs, %.0f ms windows\n", lanes,

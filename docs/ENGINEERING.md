@@ -40,11 +40,20 @@ occupied; an empty bucket takes zero iterations. The two cases with
 data-dependent loops are divided further so that their loop branches predict:
 
 - Case 5 runs a number of AES iterations set by the data. Its body does a
-  fixed four, masking off the ones a lane does not need, and a lane that needs
+  fixed three, masking off the ones a lane does not need, and a lane that needs
   more finishes in a rarely taken loop. On key copies, lanes are also bucketed
   by that count.
 - Case 6's inner loop runs one to eight times. Lanes are bucketed by that trip
   count, so each bucket runs a loop of known length.
+
+After each step, a pass of its own sorts the lanes into the buckets of their
+next case. Doing that from the end of each lane's step, as the engine first
+did, puts a store in the step loop whose address depends on the accumulator
+that step has just produced, the last value on the lane's dependency chain.
+That store stays unresolved for tens of cycles while later lanes' loads issue,
+and the core must hold those loads back or guess that they do not alias. In a
+separate pass every accumulator is already stored and the addresses resolve at
+once.
 
 These are build-time choices, set by `ENGINE_DEFS` in the `Makefile`. Every
 combination computes the same hashes, and `make ENGINE_DEFS=` builds the plain
@@ -274,6 +283,51 @@ the others on key copies. The 64-lane figure used stride pad 0.
 
 None of this was measured on an M5 or any machine other than the M2 Max, and
 the build choices were tuned on Apple performance cores.
+
+### Sorting pass and 48 lanes
+
+Same M2 Max, compiler and method as the table above; eight seconds between
+runs at eight and twelve threads, ten on one; medians of three. "1.3.0" is that
+release's build at 96 lanes. "Now" adds the sorting pass and runs case 5 in
+three slots instead of four.
+
+| Threads | Hash | 1.3.0, 96 lanes | Now, 48 lanes | Change | Now, 96 lanes |
+|---:|---|---:|---:|---:|---:|
+| 1 | 2.3 | 3.83 MH/s | 3.94 MH/s | +3% | 4.00 MH/s |
+| 1 | 2.2 | 4.26 MH/s | 4.33 MH/s | +1% | 4.41 MH/s |
+| 8 | 2.3 | 29.14 MH/s | 30.14 MH/s | +3% | — |
+| 8 | 2.2 | 30.28 MH/s | 32.82 MH/s | +8% | — |
+| 12 | 2.3 | 33.02 MH/s | 34.28 MH/s | +4% | — |
+| 12 | 2.2 | 34.78 MH/s | 37.89 MH/s | +9% | — |
+
+The new build was ahead in every one of the eighteen pairs. The figures for
+1.3.0 are higher here than in the table above; the two sets were taken in
+different sessions.
+
+The sorting pass by itself behaves differently on the two key arrangements.
+On key copies at 96 lanes it measured 3% faster on one thread and on four, and
+4.6% slower on eight, where four cores share each L2 cache. On the shared-key
+overlay at 48 lanes, whose lane state stays near the size of the L1 cache, it
+is faster at every thread count, so the default moves to 48 lanes. On one
+thread 96 lanes remains about 1.5% faster than 48.
+
+Tried on top of this and not kept, VerusHash 2.3 at twelve threads against
+34.3 to 34.6 MH/s: two case-5 slots (34.3), no case-5 slots (32.0), four
+(33.8 to 34.1), a branching case 3 (32.0), case-5 buckets on the overlay
+(33.6 to 34.0), 44, 52 and 56 lanes (33.8 to 34.4).
+
+Also tried and not kept:
+
+- Splitting the wave into two to four staggered groups, so that one group is
+  sorted while another runs, was 10% to 25% slower. Each bucket loop costs
+  about six cycles to enter and leave, and smaller groups mean more loops per
+  lane.
+- Rewriting each lane's whole slot map after a hash, in place of clearing the
+  entries it touched, retired 3% fewer instructions and was 1.5% slower.
+- Giving threads on efficiency cores their own lane count or build options.
+  An efficiency core delivers about 1.08 MH/s on VerusHash 2.3 against about
+  3.4 for a performance core, and no lane count from 32 to 96 or build option
+  improved that by more than 8%.
 
 ### Peak protocol
 
