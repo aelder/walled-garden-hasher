@@ -1,7 +1,7 @@
 # The Walled Garden Hasher
 
 [![CI](https://github.com/aelder/walled-garden-hasher/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aelder/walled-garden-hasher/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v1.2.0-blue)](https://github.com/aelder/walled-garden-hasher/releases/tag/v1.2.0)
+[![Release](https://img.shields.io/badge/release-v1.3.0-blue)](https://github.com/aelder/walled-garden-hasher/releases/tag/v1.3.0)
 [![Homebrew](https://img.shields.io/badge/Homebrew-aelder%2Ftap-FBB040?logo=homebrew&logoColor=black)](https://github.com/aelder/homebrew-tap)
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 [![Status](https://img.shields.io/badge/status-beta-orange)](DISCLAIMER.md)
