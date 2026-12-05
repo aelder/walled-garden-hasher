@@ -241,7 +241,7 @@ static bool verify(const Template &tpl, int lanes)
 	if (!h.valid())
 		return false;
 	h.reset(tpl);
-	const uint64_t hit = h.run_wave(4242, 0xffffffff);
+	const HitMask hit = h.run_wave(4242, 0xffffffff);
 	for (int l = 0; l < h.lanes(); ++l) {
 		if (!((hit >> l) & 1))
 			return false;
@@ -310,7 +310,8 @@ int main(int argc, char **argv)
 	set_hash_version(tpl, v2_3);
 	printf("VerusHash %s\n", v2_3 ? "2.3" : "2.2");
 
-	if (!verify(tpl, 16)) {
+	// One size on the shared-key overlay and one on key copies.
+	if (!verify(tpl, 16) || !verify(tpl, kMaxLanes)) {
 		printf("ERROR: wave kernel disagrees with the exact path; refusing to benchmark\n");
 		return 1;
 	}
@@ -320,7 +321,7 @@ int main(int argc, char **argv)
 		printf("lane sweep (%d thread%s, %.1fs each)\n", threads, threads > 1 ? "s" : "",
 		       seconds);
 		printf("  %-8s %14s %12s\n", "lanes", "H/s", "ns/hash");
-		for (int n : {0, 1, 2, 4, 8, 12, 16, 24, 32, 48, 64}) {
+		for (int n : {0, 1, 2, 4, 8, 12, 16, 24, 32, 48, 64, 80, 96, 128}) {
 			const Result r = measure(tpl, n, threads, pad, seconds);
 			char label[16];
 			if (n)
@@ -347,7 +348,7 @@ int main(int argc, char **argv)
 	}
 
 	if (lanes < 0)
-		lanes = 32;
+		lanes = 96;
 
 	if (peak) {
 		printf("peak run: %d lanes, %d threads, pad %zu, %.1fs, %.0f ms windows\n", lanes,

@@ -193,9 +193,12 @@ int main()
 		upstream_gen_key(up_half, up_key);
 		check(memcmp(tpl.key, up_key, kKeyBytes) == 0, "gen_key == upstream");
 
-		Hasher h(16);
+		// Both wave forms: the shared-key overlay (64 lanes and below in the
+		// shipped build) and per-lane key copies above it.
+		static const int kLaneSet[] = {16, 128, 48, 96};
+		Hasher h(kLaneSet[(i >> 1) & 3]);
 		h.reset(tpl);
-		const uint64_t hit = h.run_wave(777, 0xffffffff);
+		const HitMask hit = h.run_wave(777, 0xffffffff);
 
 		for (int lane = 0; lane < h.lanes(); ++lane) {
 			const uint32_t nonce = 777 + (uint32_t)lane;

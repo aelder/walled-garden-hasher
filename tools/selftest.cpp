@@ -190,6 +190,7 @@ struct KeyPair {
 // order of cases 3 and 4 and the 2.3 step's view of the key are decided.
 // Counted so the tests can show they covered it.
 static int g_aliased_steps = 0;
+static int g_overlay_hashers = 0, g_copy_hashers = 0;
 static void count_aliased(const uint32_t *touched)
 {
 	for (int i = 0; i < kSteps; ++i)
@@ -229,7 +230,8 @@ static void test_clhash_wave(bool v2_3)
 	// meet aliased slots in every case.
 	for (int lanes : {1, 2, 3, 5, 8, 16, 31, 32, 64, 64, 64, 64, 64, 64, 64, 64, 64,
 	                  64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64,
-	                  64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64}) {
+	                  64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64,
+	                  65, 96, 127, 128, 128, 128}) {
 		KeyPair kp[kMaxLanes];
 		alignas(64) uint8_t bufs[kMaxLanes][64];
 		v128 *keyp[kMaxLanes];
@@ -259,6 +261,73 @@ static void test_clhash_wave(bool v2_3)
 			      "wave lane touched == reference");
 		}
 	}
+}
+
+// The overlay wave (vh22/overlay.h): every lane reads one shared pristine key
+// through its slot map and logs its writes. The lane's mutated key is what
+// its map resolves to, and must match the reference's mutated copy exactly --
+// including the 1-in-512 steps where prand and prandex alias, when the second
+// store has to win. Clearing must return every map to clean without touching
+// pristine, so a second wave on the same maps starts from the pristine key.
+static void test_clhash_wave_overlay(bool v2_3)
+{
+	printf("clhash (overlay wave, %s)\n", version_name(v2_3));
+	Rng rng(8);
+	static v128 area[kMaxLanes * kLogVecs + kKeyVecs];
+	static MapEntry maps[kMaxLanes][kMapStride];
+	static uint8_t saved[kKeyBytes];
+	static uint8_t ref_key[kMaxLanes][kKeyBytes];
+	int aliases = 0;
+	for (int lanes : {1, 2, 3, 5, 8, 16, 31, 32, 47, 48, 64, 65, 96, 127, 128}) {
+		v128 *const pristine = area + kMaxLanes * kLogVecs;
+		rng.fill(pristine, kKeyBytes);
+		memcpy(saved, pristine, kKeyBytes);
+		v128 *logp[kMaxLanes];
+		MapEntry *mapp[kMaxLanes];
+		uint32_t cb[kMaxLanes];
+		for (int l = 0; l < lanes; ++l) {
+			logp[l] = area + l * kLogVecs;
+			mapp[l] = maps[l];
+			cb[l] = overlay_clean_base(logp[l], pristine);
+			overlay_init_map(mapp[l], cb[l]);
+		}
+		for (int wave = 0; wave < 3; ++wave) {
+			alignas(64) uint8_t bufs[kMaxLanes][64];
+			const uint8_t *bufp[kMaxLanes];
+			uint32_t touched[kMaxLanes][kSteps];
+			uint32_t *touchp[kMaxLanes];
+			uint64_t out[kMaxLanes];
+			for (int l = 0; l < lanes; ++l) {
+				rng.fill(bufs[l], 64);
+				bufp[l] = bufs[l];
+				touchp[l] = touched[l];
+			}
+			clhash_wave_overlay(pristine, logp, mapp, bufp, touchp, out, lanes, v2_3);
+			for (int l = 0; l < lanes; ++l) {
+				memcpy(ref_key[l], saved, kKeyBytes);
+				uint32_t t_ref[kSteps];
+				const uint64_t want =
+					ref::clhash((ref::u128 *)ref_key[l], bufs[l], t_ref, v2_3);
+				check(out[l] == want, "overlay lane intermediate == reference");
+				check(same(touched[l], t_ref, sizeof(t_ref)),
+				      "overlay lane touched == reference");
+				bool key_ok = true;
+				for (int s = 0; s < kMapEntries; ++s)
+					key_ok &= same(logp[l] + mapp[l][s], ref_key[l] + 16 * s, 16);
+				check(key_ok, "overlay lane key (pristine through map) == reference");
+				for (int i = 0; i < kSteps; ++i)
+					aliases += (t_ref[i] & 0xffff) == (t_ref[i] >> 16);
+				overlay_clear(touched[l], mapp[l], cb[l]);
+				bool clean = true;
+				for (int s = 0; s < kMapEntries; ++s)
+					clean &= mapp[l][s] == (MapEntry)(cb[l] + s);
+				check(clean, "overlay_clear returns the map to clean");
+			}
+			check(same(pristine, saved, kKeyBytes), "overlay wave leaves pristine untouched");
+		}
+	}
+	printf("    %d aliased steps (prand == prandex) exercised\n", aliases);
+	check(aliases > 0, "aliased stores are exercised (test is not vacuous)");
 }
 
 // --- §9: the constructed saturation case ----------------------------------
@@ -354,8 +423,13 @@ static void test_full_hash(bool v2_3)
 		ref::gen_key(ref_half, ref_key);
 		check(same(tpl.key, ref_key, kKeyBytes), "gen_key == reference");
 
-		Hasher h(8);
+		// Every wave size class: the shared-key overlay (64 lanes and below
+		// in the shipped build) and per-lane key copies above it.
+		static const int kLaneSet[] = {8, 128, 64, 96, 1, 48};
+		Hasher h(kLaneSet[trial % 6], trial & 1 ? 0 : 64);
 		check(h.valid(), "hasher allocated");
+		g_overlay_hashers += h.overlay();
+		g_copy_hashers += !h.overlay();
 		h.reset(tpl);
 		check(h.v2_3() == v2_3, "the context takes its version from the template");
 
@@ -371,8 +445,8 @@ static void test_full_hash(bool v2_3)
 		const uint32_t open_target[8] = {0xffffffff, 0xffffffff, 0xffffffff,
 		                                 0xffffffff, 0xffffffff, 0xffffffff,
 		                                 0xffffffff, 0xffffffff};
-		const uint64_t hit = h.run_wave(1000, 0xffffffff);
-		check(hit == (h.lanes() == 64 ? ~0ull : ((1ull << h.lanes()) - 1)),
+		const HitMask hit = h.run_wave(1000, 0xffffffff);
+		check(hit == (h.lanes() == 128 ? ~HitMask{0} : ((HitMask{1} << h.lanes()) - 1)),
 		      "wide-open pre-filter accepts every lane");
 		for (int l = 0; l < h.lanes(); ++l) {
 			uint8_t want[32];
@@ -388,6 +462,53 @@ static void test_full_hash(bool v2_3)
 			check(h.run_one(nonce, 0xffffffff), "run_one pre-filter accepts");
 			ref::hash_nonce(want, ref_half, ref_key, nonce, v2_3);
 			check(same(h.hash_of(0), want, 32), "run_one digest == reference");
+		}
+	}
+}
+
+// Repeated waves on one context at the lane counts either side of the 64- and
+// 128-bit hit-mask boundaries: consecutive nonces across the 32-bit wrap, then
+// scattered nonce lists against a target that rejects about half the lanes.
+// Every wave starts from keys the previous one had to leave pristine.
+static void test_extended_waves(bool v2_3)
+{
+	printf("extended waves (%s)\n", version_name(v2_3));
+	for (int count : {1, 63, 64, 65, 96, 127, 128}) {
+		Template tpl;
+		uint8_t header[1487];
+		for (int i = 0; i < 1487; ++i)
+			header[i] = (uint8_t)(i * 31 + count * 7);
+		build_template(tpl, header, sizeof(header));
+		set_hash_version(tpl, v2_3);
+		uint8_t half[64];
+		ref::hash_half(half, header, sizeof(header));
+		static ref::u128 key[ref::KEY_VECS];
+		ref::gen_key(half, key);
+		Hasher h(count, 0);
+		h.reset(tpl);
+		for (unsigned wave = 0; wave < 12; ++wave) {
+			const uint32_t base = UINT32_MAX - 75 + wave * 177;
+			const HitMask all = h.run_wave(base, UINT32_MAX);
+			check(all == (count == 128 ? ~HitMask{0} : (HitMask{1} << count) - 1),
+			      "open target sets every lane's bit");
+			for (int lane = 0; lane < count; ++lane) {
+				uint8_t want[32];
+				ref::hash_nonce(want, half, key, base + (uint32_t)lane, v2_3);
+				check(same(want, h.hash_of(lane), 32), "repeated wave digest == reference");
+			}
+			uint32_t nonces[kMaxLanes];
+			for (int lane = 0; lane < count; ++lane)
+				nonces[lane] = base + (uint32_t)lane * 7919;
+			const uint32_t target = 0x7fffffff;
+			const HitMask hits = h.run_wave_list(nonces, target);
+			for (int lane = 0; lane < count; ++lane) {
+				uint32_t want[8];
+				ref::hash_nonce((uint8_t *)want, half, key, nonces[lane], v2_3);
+				const bool accepted = (hits >> lane) & 1;
+				check(accepted == (want[7] <= target), "hit bit == reference against target");
+				if (accepted)
+					check(same(want, h.hash_of(lane), 32), "listed nonce digest == reference");
+			}
 		}
 	}
 }
@@ -462,16 +583,24 @@ int main()
 	for (bool v2_3 : {false, true}) {
 		test_clhash_scalar(v2_3);
 		test_clhash_wave(v2_3);
+		test_clhash_wave_overlay(v2_3);
 	}
 	test_constructed_saturation();
 	for (bool v2_3 : {false, true}) {
 		test_key_restore(v2_3);
 		test_full_hash(v2_3);
+		test_extended_waves(v2_3);
 	}
 	test_version_selection();
 
 	printf("    walks covered %d steps whose two key slots coincide\n", g_aliased_steps);
 	check(g_aliased_steps >= 400, "aliased steps were exercised");
+	printf("    full-hash contexts: %d shared-key overlay, %d key copies\n", g_overlay_hashers,
+	       g_copy_hashers);
+#if VH22_OVERLAY
+	check(g_overlay_hashers > 0, "overlay contexts were exercised");
+#endif
+	check(g_copy_hashers > 0, "key-copy contexts were exercised");
 	printf("\n%d checks, %d failures\n", g_checks, g_fail);
 	return g_fail ? 1 : 0;
 }
